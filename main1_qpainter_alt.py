@@ -18,7 +18,7 @@ LABELS = {
     8: "Confirmshaming", 9: "Forced Action", 10: "Attention", 11: "Hidden Info",
     12: "Other"
 }
-CONFIDENCE_THRESHOLD = 0.55
+CONFIDENCE_THRESHOLD = 0.3
 
 class InferenceWorker(QtCore.QObject):
     result_ready = QtCore.pyqtSignal(list)
@@ -195,17 +195,10 @@ class ScreenOverlay(QtWidgets.QWidget):
     def paintEvent(self, event):
         painter = QtGui.QPainter(self)
         painter.setRenderHint(QtGui.QPainter.Antialiasing)
-
-        # ✅ Limpieza del lienzo para evitar acumulación de recuadros
-        painter.setCompositionMode(QtGui.QPainter.CompositionMode_Clear)
-        painter.fillRect(self.rect(), QtCore.Qt.transparent)
-
-        # Volver al modo normal de pintado y dibujar borde general
-        painter.setCompositionMode(QtGui.QPainter.CompositionMode_SourceOver)
         painter.setPen(QtGui.QPen(QtGui.QColor(255, 0, 0), 4))
         painter.drawRect(self.rect())
-
         self.draw_overlay(painter)
+
 
     def draw_overlay(self, painter):
         painter.setFont(QtGui.QFont("Arial", 10))
