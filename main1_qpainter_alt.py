@@ -16,7 +16,7 @@ LABELS = {
     8: "Confirmshaming", 9: "Forced Action", 10: "Attention", 11: "Hidden Info",
     12: "Other"
 }
-CONFIDENCE_THRESHOLD = 0.5
+CONFIDENCE_THRESHOLD = 0.005
 
 
 # === TRABAJADOR DE INFERENCIA ===
