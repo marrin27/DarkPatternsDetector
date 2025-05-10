@@ -1,73 +1,32 @@
 import sys
-import cv2
-import numpy as np
 import torch
+import numpy as np
+import cv2
 import mss
 from PyQt5 import QtWidgets, QtGui, QtCore
-from torchvision import transforms
-from train_multimodal_detector_alt import MultimodalFasterRCNN_EfficientB0  # Importa el modelo entrenado
+from torchvision.transforms.functional import to_tensor
+from torchvision.models.detection import fasterrcnn_resnet50_fpn
+from transformers import DistilBertTokenizer
+from PIL import Image
+from train_multimodal_detector_alt import MultimodalFasterRCNN_EfficientB0  # Asegúrate de que el archivo esté correctamente definido
 
-# === CONFIGURACIÓN ===
+# === CONFIG ===
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-CONFIDENCE_THRESHOLD = 0.5  # Ajustado para reducir falsos positivos
 LABELS = {
     0: "Pop-up", 1: "Confusing", 2: "Color Trick", 3: "Prechecked",
     4: "Fake Urgency", 5: "Sneaky", 6: "Hard Exit", 7: "Fake Popularity",
     8: "Confirmshaming", 9: "Forced Action", 10: "Attention", 11: "Hidden Info",
     12: "Other"
 }
-transform = transforms.Compose([
-    transforms.ToTensor(),
-    transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225])
-])
+CONFIDENCE_THRESHOLD = 0.5
 
-# === WORKER DE INFERENCIA CON MODELO MULTIMODAL ===
-class InferenceWorker(QtCore.QObject):
-    result_ready = QtCore.pyqtSignal(list)
 
-    def __init__(self, model):
-        super().__init__()
-        self.model = model
-        self.running = True
-
-    @QtCore.pyqtSlot()
-    def run(self):
-        if not self.running:
-            return
-
-        print("🖼️ Capturando pantalla...")
-        with mss.mss() as sct:
-            monitor = sct.monitors[1]
-            screenshot = sct.grab(monitor)
-            frame = np.array(screenshot)[:, :, :3]
-
-        pil_image = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-        image_tensor = transform(pil_image).unsqueeze(0).to(DEVICE)
-
-        with torch.no_grad():
-            detections = self.model([image_tensor.squeeze(0)], [{}])  # Forward del modelo
-
-        results = []
-        for logits, labels in detections:
-            for i, logit in enumerate(logits):
-                score = torch.softmax(logit, dim=0).max().item()
-                if score < CONFIDENCE_THRESHOLD:
-                    continue
-                label_id = labels[i].item()
-                label = LABELS[label_id]
-                print(f"📦 Clase: {label}, Confianza: {score:.2f}")
-                results.append((label, score))
-
-        self.result_ready.emit(results)
-
-# === VISUALIZACIÓN ===
+# === CLASE PRINCIPAL DE INFERENCIA Y PINTADO ===
 class ScreenOverlay(QtWidgets.QWidget):
     def __init__(self):
         super().__init__()
         self.setMouseTracking(True)
-        QtWidgets.QApplication.instance().installEventFilter(self)
         self.detections = []
-        self.running = True
         self.mouse_pos = QtCore.QPoint(-1, -1)
         self.hovered_box_index = -1
         self.setup_ui()
@@ -95,84 +54,98 @@ class ScreenOverlay(QtWidgets.QWidget):
         self.close_button.clicked.connect(self.close)
         layout.addWidget(self.close_button)
 
-        self.toggle_button = QtWidgets.QPushButton("⏸️ Pausar")
-        self.toggle_button.setFixedSize(140, 40)
-        self.toggle_button.setStyleSheet("font-size: 16px; background-color: rgba(255,255,255,160); border: none;")
-        self.toggle_button.clicked.connect(self.toggle_detection)
-        layout.addWidget(self.toggle_button)
+        self.refresh_button = QtWidgets.QPushButton("🔄 Detectar")
+        self.refresh_button.setFixedSize(140, 40)
+        self.refresh_button.setStyleSheet("font-size: 16px; background-color: rgba(255,255,255,160); border: none;")
+        self.refresh_button.clicked.connect(self.run_detection)
+        layout.addWidget(self.refresh_button)
 
         self.control_panel.setLayout(layout)
         self.control_panel.show()
 
-    def toggle_detection(self):
-        self.running = not self.running
-        self.worker.running = self.running
-        self.toggle_button.setText("▶️ Reanudar" if not self.running else "⏸️ Pausar")
-
     def load_model(self):
-        """Carga el modelo entrenado multimodal"""
-        print("[INFO] Cargando modelo multimodal...")
-        model = MultimodalFasterRCNN_EfficientB0(num_classes=len(LABELS)).to(DEVICE)
+        self.model = MultimodalFasterRCNN_EfficientB0(num_classes=13).to(DEVICE)
         checkpoint = torch.load("multimodal_frcnn_efficientb0_full.pth", map_location=DEVICE)
-        model.load_state_dict(checkpoint)
-        model.eval()
-
-        # Prepara el hilo de inferencia
-        self.thread = QtCore.QThread()
-        self.worker = InferenceWorker(model)
-        self.worker.moveToThread(self.thread)
-        self.thread.started.connect(self.worker.run)
-        self.worker.result_ready.connect(self.on_detections_ready)
-
-        # Guarda referencia para uso posterior
-        self.model = model
+        self.model.load_state_dict(checkpoint)
+        self.model.eval()
+        self.tokenizer = DistilBertTokenizer.from_pretrained("distilbert-base-uncased")
 
     def start_timer(self):
         self.timer = QtCore.QTimer()
-        self.timer.timeout.connect(self.safe_start_thread)
-        self.timer.setInterval(1500)
+        self.timer.timeout.connect(self.run_detection)
+        self.timer.setInterval(3000)
         self.timer.start()
 
-    def safe_start_thread(self):
-        if self.running and not self.thread.isRunning():
-            self.thread.start()
+    def run_detection(self):
+        with mss.mss() as sct:
+            monitor = sct.monitors[1]
+            screenshot = sct.grab(monitor)
+            frame = np.array(screenshot)[:, :, :3]
 
-    def on_detections_ready(self, detections):
-        self.detections = detections
-        self.thread.quit()
+        image = Image.fromarray(frame).convert("RGB")
+        image_tensor = to_tensor(image).to(DEVICE)
+
+        # Llamada al modelo con imagen como lista
+        with torch.no_grad():
+            detections_batch = self.model([image_tensor], None)
+
+        if not detections_batch or not detections_batch[0]:
+            self.detections = []
+            self.update()
+            return
+
+        boxes, labels, confidences = [], [], []
+        for logits, targets in detections_batch:
+            pred_probs = torch.softmax(logits, dim=1)
+            pred_scores, pred_labels = torch.max(pred_probs, dim=1)
+
+            for box, label, conf in zip(targets["boxes"], pred_labels, pred_scores):
+                if conf.item() >= CONFIDENCE_THRESHOLD and label.item() < 13:
+                    x1, y1, x2, y2 = map(int, box.tolist())
+                    boxes.append((x1, y1, x2, y2))
+                    labels.append(LABELS[label.item()])
+                    confidences.append(conf.item())
+
+        self.detections = list(zip(boxes, labels, confidences))
+        self.update()
+
+    def eventFilter(self, source, event):
+        if event.type() == QtCore.QEvent.MouseMove:
+            self.mouse_pos = event.pos()
+            self.update_hovered_box()
+        return super().eventFilter(source, event)
+
+    def update_hovered_box(self):
+        self.hovered_box_index = -1
+        for i, (x1, y1, x2, y2) in enumerate([box for box, _, _ in self.detections]):
+            if QtCore.QRect(x1, y1, x2 - x1, y2 - y1).contains(self.mouse_pos):
+                self.hovered_box_index = i
+                break
         self.update()
 
     def paintEvent(self, event):
-        """Lógica principal de renderizado gráfico del overlay"""
         painter = QtGui.QPainter(self)
         painter.setRenderHint(QtGui.QPainter.Antialiasing)
-
-        # Borde rojo general de la app
         painter.setPen(QtGui.QPen(QtGui.QColor(255, 0, 0), 4))
         painter.drawRect(self.rect())
-
         self.draw_overlay(painter)
 
-    def draw_overlay(self, painter, show_all=True):
-        """Dibuja los recuadros para cada dark pattern detectado"""
+    def draw_overlay(self, painter):
         painter.setFont(QtGui.QFont("Arial", 10))
-
         for i, (box, label, conf) in enumerate(self.detections):
             x1, y1, x2, y2 = box
-
             if i == self.hovered_box_index:
-                # Si está en hover, solo borde y texto
                 painter.setBrush(QtCore.Qt.NoBrush)
                 painter.setPen(QtGui.QPen(QtGui.QColor(255, 224, 178, 100), 2))
                 painter.drawRect(x1, y1, x2 - x1, y2 - y1)
                 painter.setPen(QtGui.QPen(QtGui.QColor(0, 0, 0)))
                 painter.drawText(x1 + 5, y1 - 8, f"{label} ({conf:.2f})")
             else:
-                # Si no está en hover, mostrar fondo suave
                 color = QtGui.QColor(255, 224, 178, 100)
                 painter.setBrush(QtGui.QBrush(color))
                 painter.setPen(QtCore.Qt.NoPen)
                 painter.drawRect(x1, y1, x2 - x1, y2 - y1)
+
 
 # === EJECUCIÓN ===
 if __name__ == "__main__":
