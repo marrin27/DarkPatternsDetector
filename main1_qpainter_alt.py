@@ -196,8 +196,16 @@ class ScreenOverlay(QtWidgets.QWidget):
     def paintEvent(self, event):
         painter = QtGui.QPainter(self)
         painter.setRenderHint(QtGui.QPainter.Antialiasing)
+
+        # ✅ Limpieza del lienzo para evitar acumulación de recuadros
+        painter.setCompositionMode(QtGui.QPainter.CompositionMode_Clear)
+        painter.fillRect(self.rect(), QtCore.Qt.transparent)
+
+        # Volver al modo normal de pintado y dibujar borde general
+        painter.setCompositionMode(QtGui.QPainter.CompositionMode_SourceOver)
         painter.setPen(QtGui.QPen(QtGui.QColor(255, 0, 0), 4))
         painter.drawRect(self.rect())
+
         self.draw_overlay(painter)
 
     def draw_overlay(self, painter):
