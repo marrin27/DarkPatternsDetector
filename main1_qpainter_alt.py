@@ -5,6 +5,7 @@ import cv2
 import mss
 import pytesseract
 from PyQt5 import QtWidgets, QtGui, QtCore
+from torchvision.transforms import Compose, Resize, ToTensor
 from torchvision.transforms.functional import to_tensor
 from PIL import Image
 from train_multimodal_detector_alt import MultimodalFasterRCNN_EfficientB0
@@ -17,7 +18,7 @@ LABELS = {
     8: "Confirmshaming", 9: "Forced Action", 10: "Attention", 11: "Hidden Info",
     12: "Other"
 }
-CONFIDENCE_THRESHOLD = 0.5
+CONFIDENCE_THRESHOLD = 0.005
 
 
 class InferenceWorker(QtCore.QObject):
@@ -27,6 +28,10 @@ class InferenceWorker(QtCore.QObject):
         super().__init__()
         self.model = model
         self.running = True
+        self.crop_transform = Compose([
+            Resize((224, 224)),
+            ToTensor()
+        ])
 
     @QtCore.pyqtSlot()
     def run(self):
@@ -40,17 +45,16 @@ class InferenceWorker(QtCore.QObject):
             pil_img = Image.fromarray(frame).convert("RGB")
             image_tensor = to_tensor(pil_img).to(DEVICE)
 
-        # OCR completo (para asociar texto a regiones)
+        # OCR global para extraer texto por región
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
         ocr_data = pytesseract.image_to_data(gray, output_type=pytesseract.Output.DICT)
 
         ocr_regions = []
         for i in range(len(ocr_data["text"])):
             txt = ocr_data["text"][i].strip()
-            if txt == "" or txt.isspace():
-                continue
-            x, y, w, h = ocr_data["left"][i], ocr_data["top"][i], ocr_data["width"][i], ocr_data["height"][i]
-            ocr_regions.append(((x, y, x + w, y + h), txt))
+            if txt and not txt.isspace():
+                x, y, w, h = ocr_data["left"][i], ocr_data["top"][i], ocr_data["width"][i], ocr_data["height"][i]
+                ocr_regions.append(((x, y, x + w, y + h), txt))
 
         with torch.no_grad():
             detections = self.model.detector([image_tensor])[0]
@@ -61,10 +65,7 @@ class InferenceWorker(QtCore.QObject):
             return
 
         boxes = detections["boxes"].cpu()
-        image_tensor_batch = image_tensor.unsqueeze(0)
-        crops = []
-        texts = []
-        valid_boxes = []
+        crops, texts, valid_boxes = [], [], []
 
         for box in boxes:
             x1, y1, x2, y2 = map(int, box.tolist())
@@ -72,12 +73,10 @@ class InferenceWorker(QtCore.QObject):
             if crop_img.shape[0] < 5 or crop_img.shape[1] < 5:
                 continue
 
-            # Convertir crop a tensor normalizado
             crop_pil = Image.fromarray(cv2.cvtColor(crop_img, cv2.COLOR_BGR2RGB))
-            crop_tensor = to_tensor(crop_pil)
+            crop_tensor = self.crop_transform(crop_pil)
             crops.append(crop_tensor)
 
-            # Extraer texto OCR para esta región
             region_texts = [t for (ox1, oy1, ox2, oy2), t in ocr_regions
                             if ox1 >= x1 and oy1 >= y1 and ox2 <= x2 and oy2 <= y2]
             joined_text = " ".join(region_texts)
@@ -89,8 +88,6 @@ class InferenceWorker(QtCore.QObject):
             self.result_ready.emit([])
             return
 
-        # Inference multimodal real
-        self.model.eval()
         with torch.no_grad():
             outputs = self.model.mm_infer(crops, texts)
 
@@ -161,7 +158,6 @@ class ScreenOverlay(QtWidgets.QWidget):
         self.model.load_state_dict(torch.load("multimodal_frcnn_efficientb0_full.pth", map_location=DEVICE))
         self.model.eval()
 
-        # Creamos el hilo de inferencia
         self.thread = QtCore.QThread()
         self.worker = InferenceWorker(self.model)
         self.worker.moveToThread(self.thread)
@@ -225,3 +221,5 @@ if __name__ == "__main__":
     app = QtWidgets.QApplication(sys.argv)
     overlay = ScreenOverlay()
     sys.exit(app.exec_())
+# This code is a PyQt5 application that captures the screen, performs object detection using a pre-trained model,
+# and displays the results in an overlay. It includes a control panel for closing or pausing the detection process.
