@@ -83,35 +83,66 @@ class MultimodalFasterRCNN_EfficientB0(nn.Module):
             nn.Linear(512, num_classes)
         )
 
-    def forward(self, images, targets):
-        # Usar Faster R-CNN solo para entrenar RPN
-        _ = self.detector(images, targets)
+    def forward(self, images, targets=None):
+        if self.training:
+            # ENTRENAMIENTO: se entrena el RPN con targets
+            _ = self.detector(images, targets)
+            images_tensor = torch.stack(images)
+            features = self.vision_encoder(images_tensor)
+            batch_outputs = []
 
-        images_tensor = torch.stack(images)
-        features = self.vision_encoder(images_tensor)
-        batch_outputs = []
+            for i in range(len(targets)):
+                boxes = targets[i]["boxes"]
+                if boxes.dim() == 3:
+                    boxes = boxes.squeeze(0)
+                boxes = boxes.to(device)
 
-        for i in range(len(targets)):
-            boxes = targets[i]["boxes"]
-            if boxes.dim() == 3:
-                boxes = boxes.squeeze(0)
-            boxes = boxes.to(device)
+                texts = [str(t) for t in targets[i]["texts"]]
+                labels = targets[i]["labels"].to(device)
 
-            texts = [str(t) for t in targets[i]["texts"]]
-            labels = targets[i]["labels"].to(device)
+                pooled_feats = self.pool(features[i].unsqueeze(0), [boxes])
+                pooled_feats = torch.nn.functional.adaptive_avg_pool2d(pooled_feats, (1, 1)).squeeze(-1).squeeze(-1)
 
-            pooled_feats = self.pool(features[i].unsqueeze(0), [boxes])
-            pooled_feats = torch.nn.functional.adaptive_avg_pool2d(pooled_feats, (1, 1)).squeeze(-1).squeeze(-1)
+                encoding = self.tokenizer(texts, return_tensors="pt", padding=True, truncation=True)
+                encoding = {k: v.to(device) for k, v in encoding.items()}
+                text_feats = self.text_encoder(**encoding).last_hidden_state[:, 0, :]
 
-            encoding = self.tokenizer(texts, return_tensors="pt", padding=True, truncation=True)
-            encoding = {k: v.to(device) for k, v in encoding.items()}
-            text_feats = self.text_encoder(**encoding).last_hidden_state[:, 0, :]
+                concat_feats = torch.cat([pooled_feats.to(device), text_feats], dim=1)
+                logits = self.mm_head(concat_feats)
+                batch_outputs.append((logits, labels))
 
-            concat_feats = torch.cat([pooled_feats.to(device), text_feats], dim=1)
-            logits = self.mm_head(concat_feats)
-            batch_outputs.append((logits, labels))
+            return batch_outputs
 
-        return batch_outputs
+        else:
+            # INFERENCIA: usamos solo RPN para proponer cajas, y clasificamos con la cabeza multimodal
+            with torch.no_grad():
+                detections = self.detector(images)  # salida con predicciones de cajas
+                images_tensor = torch.stack(images)
+                features = self.vision_encoder(images_tensor)
+                batch_outputs = []
+
+                for i, det in enumerate(detections):
+                    boxes = det["boxes"]
+                    if boxes.size(0) == 0:
+                        continue
+
+                    boxes = boxes.to(device)
+                    pooled_feats = self.pool(features[i].unsqueeze(0), [boxes])
+                    pooled_feats = torch.nn.functional.adaptive_avg_pool2d(pooled_feats, (1, 1)).squeeze(-1).squeeze(-1)
+
+                    # Creamos un texto dummy por cada box (porque el modelo espera texto aunque no tengamos OCR)
+                    dummy_texts = [""] * boxes.size(0)
+                    encoding = self.tokenizer(dummy_texts, return_tensors="pt", padding=True, truncation=True)
+                    encoding = {k: v.to(device) for k, v in encoding.items()}
+                    text_feats = self.text_encoder(**encoding).last_hidden_state[:, 0, :]
+
+                    concat_feats = torch.cat([pooled_feats.to(device), text_feats], dim=1)
+                    logits = self.mm_head(concat_feats)
+
+                    batch_outputs.append((logits, {"boxes": boxes.cpu()}))
+
+                return batch_outputs
+
 
 
 # === ENTRENAMIENTO ===

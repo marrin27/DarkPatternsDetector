@@ -6,7 +6,7 @@ import mss
 from PyQt5 import QtWidgets, QtGui, QtCore
 from torchvision.transforms.functional import to_tensor
 from PIL import Image
-from  train_multimodal_detector_alt import MultimodalFasterRCNN_EfficientB0
+from train_multimodal_detector_alt import MultimodalFasterRCNN_EfficientB0
 
 # === CONFIG ===
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -16,10 +16,10 @@ LABELS = {
     8: "Confirmshaming", 9: "Forced Action", 10: "Attention", 11: "Hidden Info",
     12: "Other"
 }
-CONFIDENCE_THRESHOLD = 0.005
+CONFIDENCE_THRESHOLD = 0.5
 
 
-# === TRABAJADOR DE INFERENCIA ===
+# === WORKER EN HILO SECUNDARIO ===
 class InferenceWorker(QtCore.QObject):
     result_ready = QtCore.pyqtSignal(list)
 
@@ -33,7 +33,6 @@ class InferenceWorker(QtCore.QObject):
         if not self.running:
             return
 
-        # Captura de pantalla
         with mss.mss() as sct:
             monitor = sct.monitors[1]
             screenshot = sct.grab(monitor)
@@ -42,7 +41,6 @@ class InferenceWorker(QtCore.QObject):
         image = Image.fromarray(frame).convert("RGB")
         image_tensor = to_tensor(image).to(DEVICE)
 
-        # Inferencia con el modelo multimodal
         with torch.no_grad():
             outputs = self.model([image_tensor], None)
 
@@ -58,10 +56,17 @@ class InferenceWorker(QtCore.QObject):
                     label_text = LABELS[label.item()]
                     detections.append(((x1, y1, x2, y2), label_text, conf.item()))
 
+        # Mostrar en consola
+        print("\n🧠 Detecciones actuales:")
+        if not detections:
+            print("❌ No se detectaron dark patterns.")
+        for box, label, conf in detections:
+            print(f"📦 Caja: {box} | Clase: {label} | Confianza: {conf:.2f}")
+
         self.result_ready.emit(detections)
 
 
-# === VISUALIZACIÓN ===
+# === INTERFAZ Y VISUALIZACION ===
 class ScreenOverlay(QtWidgets.QWidget):
     def __init__(self):
         super().__init__()
@@ -124,7 +129,7 @@ class ScreenOverlay(QtWidgets.QWidget):
     def start_timer(self):
         self.timer = QtCore.QTimer()
         self.timer.timeout.connect(self.safe_start_thread)
-        self.timer.setInterval(2000)  # milisegundos
+        self.timer.setInterval(2000)
         self.timer.start()
 
     def safe_start_thread(self):
@@ -132,7 +137,7 @@ class ScreenOverlay(QtWidgets.QWidget):
             self.thread.start()
 
     def on_detections_ready(self, detections):
-        self.detections = detections
+        self.detections = detections  # se sobrescriben, no se acumulan
         self.thread.quit()
         self.update()
 
@@ -159,22 +164,26 @@ class ScreenOverlay(QtWidgets.QWidget):
 
     def draw_overlay(self, painter):
         painter.setFont(QtGui.QFont("Arial", 10))
+
         for i, (box, label, conf) in enumerate(self.detections):
             x1, y1, x2, y2 = box
+
             if i == self.hovered_box_index:
+                # Hover: borde visible sin fondo
                 painter.setBrush(QtCore.Qt.NoBrush)
-                painter.setPen(QtGui.QPen(QtGui.QColor(255, 224, 178, 100), 2))
+                painter.setPen(QtGui.QPen(QtGui.QColor(255, 0, 0, 220), 2))
                 painter.drawRect(x1, y1, x2 - x1, y2 - y1)
                 painter.setPen(QtGui.QPen(QtGui.QColor(0, 0, 0)))
                 painter.drawText(x1 + 5, y1 - 8, f"{label} ({conf:.2f})")
             else:
+                # Fondo suave y sin borde
                 color = QtGui.QColor(255, 224, 178, 100)
                 painter.setBrush(QtGui.QBrush(color))
                 painter.setPen(QtCore.Qt.NoPen)
                 painter.drawRect(x1, y1, x2 - x1, y2 - y1)
 
 
-# === EJECUCIÓN ===
+# === ENTRADA PRINCIPAL ===
 if __name__ == "__main__":
     app = QtWidgets.QApplication(sys.argv)
     overlay = ScreenOverlay()
