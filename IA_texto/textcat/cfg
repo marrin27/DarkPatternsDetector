@@ -1,0 +1,14 @@
+{
+  "labels":[
+    "Urgency",
+    "Scarcity",
+    "Social Proof",
+    "Misdirection",
+    "Obstruction",
+    "Sneaking",
+    "Forced Action",
+    "Not Dark Pattern"
+  ],
+  "threshold":0.0,
+  "positive_label":null
+}

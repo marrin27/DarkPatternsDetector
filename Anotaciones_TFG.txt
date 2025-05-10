@@ -1,0 +1,94 @@
+Revisar imagen:
+Han salido los siguientes dark patterns según la frecuencia de uso:
+
+Demasiado:   'Pop-ups intrusivos (Interrupting Popups)', 'Sneaking'.
+
+Muchos: Texto manipulador en botones (Confirmshaming)', 'hard to close', 'fake urgency', social proof
+
+NORMAL: preselected, excessive attention grabbing, visual manipulation, hidden information
+
+CASI NADA: Otro, forced action
+
+NADA: 'trick wording'
+
+
+-----------------------------------------------------------------------------------------------------------------------
+
+Te voy a pasar imágenes y debes de clasificarlas según las etiquetas proporcionadas en formato yolo que se muestran aquí.
+
+train: ../train/images
+val: ../valid/images
+test: ../test/images
+
+nc: 14
+names: [
+  '0 Pop-ups intrusivos (Interrupting Popups)',
+  '1 Lenguaje confuso (Trick wording)',
+  '2 Diferencia de colores en opciones (Visual Manipulation)',
+  '3 Casillas pre-marcadas (Preselected Choices)',
+  '4 Urgencia falsa (Fake Urgency)',
+  '5 Mensaje furtivo (Sneaking)',
+  '6 Opciones de cierre o cancelación difíciles (Hard-to-Close/Cancel)',
+  '7 Indicadores falsos de popularidad (Fake Social Proof)',
+  '8 Texto manipulador en botones (Confirmshaming)',
+  '9 Accion forzada(Forced action)',
+  '10 Llamados de atención exagerados (Excessive Attention-Grabbing)',
+  '11 Diseño que oculta información (Hidden Information)',
+  '12 Otro (Other)',
+  '13 No es un patrón oscuro (Not a Dark Pattern)',
+]  
+roboflow:
+  workspace: syd-help
+  project: dark-pattern-_visual-detection
+  version: 3
+  license: CC BY 4.0
+  url: https://universe.roboflow.com/syd-help/dark-pattern-_visual-detection/dataset/3
+
+Si ves un ejemplo claro que no sea un dark pattern me lo debes de clasificar con la etiqueta de "Not a Dark Pattern" y la etiqueta "Other" si no es una de las otras etiquetas. Quiero que me los pases en formato yolo y para ver si lo has entendido quiero queme hagas un ejemplo.
+
+
+-----------------------------------------------------------------------------------------------------------------------------------------
+
+
+
+CONTEXTO
+
+Vale en este ZIP hay una carpeta train y dentro encontramos 2 carpetas importantes: images y json_annotations.
+
+En la carpeta images estan las imagenes. Cada imagen tiene un archivo json asociado en la carpeta de json_annotations que se llama igual a la imagen a la que esta asociado. Cada archivo json tiene un objeto anotaciones, que pueden ser varios, en que cada componente representa una bounding box que representa un dark pattern de dicha foto, junto a la clase y el texto que se encuentra dentro del bounding box. Aquí vease un ejemplo:
+
+{
+  "annotations": [
+    {
+      "class": 3,
+      "bbox": [
+        0.284375,
+        0.439063,
+        0.353125,
+        0.04375
+      ],
+      "text": "BD sign vo for ou newsletter to get excdusive otfers and insider access"
+    },
+    {
+      "class": 11,
+      "bbox": [
+        0.75,
+        0.31875,
+        0.3375,
+        0.028125
+      ],
+      "text": "Shep Cokulaned at nee sep"
+    }
+  ]
+}
+
+Las coordenadas de las bboxes estan como se mostrarian en formato yolo, pero sin la columna que indica la clase. Tanto la clase como las coordenadas de los bboxes ya estan calculadas y estas ultimas te serviran de información para el problema que tienes que afrontar. 
+
+EL PROBLEMA
+
+Necesitaria que con la información proporcionada sacases el texto de cada bbox de cada imagen y me lo pongas en un atributo text en cada bbox de json. El texto de cada bounding box puede contener varios parrafos y incluso frases o palabras sueltas en diferentes sitios del bbox, y en raras ocasiones puede que este inclinado, por lo que habrá que hacer distincion entre ellos, pero todo dentro de un único elemento que irá en el atributo , es decir, que los parrafos diferentes o frases o palabras diferentes no sean un elemento cada uno de una lista o array dentro del atributo texto. SOLO TIENES QUE MODIFICAR EL TEXTO DE CADA BBOX. LAS CLASES Y LAS COORDENADAS NO DEBES TOCARLAS EN NINGUN CASO.
+
+---------------------------------------------------------------------------------------------------------------------------------
+
+
+una pregunta: Esta IA o una IA en general podria clasificar una misma imagen en dos etiquetas diferentes?

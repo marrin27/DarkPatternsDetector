@@ -1,0 +1,125 @@
+import json
+import os
+from PIL import Image
+import torch
+from torch.utils.data import Dataset
+from torchvision import transforms
+from transformers import BertTokenizer
+import torchvision.transforms as T
+# Imagenet normalization constants
+imagenet_mean = [0.485, 0.456, 0.406]
+imagenet_std = [0.229, 0.224, 0.225]
+
+
+class DarkPatternFullImageDataset(Dataset):
+    def __init__(self, json_path, image_root):
+        super().__init__()
+        self.image_root = image_root
+        with open(json_path, "r", encoding="utf-8") as f:
+            self.data = json.load(f)
+
+        self.image_id_to_filename = {img["id"]: img["file_name"] for img in self.data["images"]}
+        self.image_id_to_annots = {}
+        for ann in self.data["annotations"]:
+            self.image_id_to_annots.setdefault(ann["image_id"], []).append(ann)
+
+        self.image_ids = list(self.image_id_to_filename.keys())
+
+        self.transform = transforms.Compose([
+            transforms.ToTensor(),  # mantenemos tamaño original
+            transforms.Normalize(mean=imagenet_mean, std=imagenet_std),
+        ])
+
+        self.tokenizer = BertTokenizer.from_pretrained(
+            "bert-base-multilingual-cased", use_safetensors=False
+        )
+
+    def __len__(self):
+        return len(self.image_ids)
+
+    def __getitem__(self, idx):
+        image_id = self.image_ids[idx]
+        filename = self.image_id_to_filename[image_id]
+        image_path = os.path.join(self.image_root, filename)
+
+        image = Image.open(image_path).convert("RGB")
+        image_tensor = self.transform(image)
+
+        annotations = self.image_id_to_annots.get(image_id, [])
+
+        boxes, labels, texts = [], [], []
+        for ann in annotations:
+            x, y, w, h = ann["bbox"]
+            x1, y1, x2, y2 = x, y, x + w, y + h
+            boxes.append([x1, y1, x2, y2])
+            labels.append(ann["category_id"])
+            texts.append(ann.get("ocr_text", ""))
+
+        target = {
+            "boxes": torch.tensor(boxes, dtype=torch.float32),
+            "labels": torch.tensor(labels, dtype=torch.long)
+        }
+
+        # Ensure texts is a list of strings
+        return image_tensor, target, texts
+class MultimodalRegionDataset(Dataset):
+    def __init__(self, json_path, image_root, tokenizer):
+        self.image_root = image_root
+        self.tokenizer = tokenizer
+
+        with open(json_path, "r", encoding="utf-8") as f:
+            coco = json.load(f)
+
+        self.id_to_filename = {img["id"]: img["file_name"] for img in coco["images"]}
+        self.annotations = coco["annotations"]
+        self.image_to_annotations = {}
+        for ann in self.annotations:
+            img_id = ann["image_id"]
+            if img_id not in self.image_to_annotations:
+                self.image_to_annotations[img_id] = []
+            self.image_to_annotations[img_id].append(ann)
+
+        self.image_ids = list(self.image_to_annotations.keys())
+
+        self.transform = T.Compose([
+            T.ToTensor(),
+            T.Resize((512, 512), antialias=True)
+        ])
+
+    def __len__(self):
+        return len(self.image_ids)
+
+    def __getitem__(self, idx):
+        img_id = self.image_ids[idx]
+        file_name = self.id_to_filename[img_id]
+        image_path = os.path.join(self.image_root, file_name)
+
+        image = Image.open(image_path).convert("RGB")
+        image = self.transform(image)
+
+        anns = self.image_to_annotations[img_id]
+        boxes = []
+        labels = []
+        ocr_texts = []
+
+        for ann in anns:
+            bbox = ann["bbox"]  # formato COCO: [x, y, width, height]
+            x, y, w, h = bbox
+            boxes.append([x, y, x + w, y + h])
+            labels.append(ann["category_id"])
+            ocr_texts.append(str(ann.get("ocr_text", "")))
+
+        boxes = torch.tensor(boxes, dtype=torch.float32)
+        labels = torch.tensor(labels, dtype=torch.int64)
+
+        # Tokenización por lote
+        tokenized = self.tokenizer(ocr_texts, padding="max_length", truncation=True, max_length=64, return_tensors="pt")
+
+        target = {
+            "boxes": boxes,
+            "labels": labels,
+            "input_ids": tokenized["input_ids"],
+            "attention_mask": tokenized["attention_mask"]
+        }
+
+        return image, target
