@@ -3,6 +3,7 @@ import torch
 import numpy as np
 import cv2
 import mss
+import pytesseract
 from PyQt5 import QtWidgets, QtGui, QtCore
 from torchvision.transforms.functional import to_tensor
 from PIL import Image
@@ -19,7 +20,6 @@ LABELS = {
 CONFIDENCE_THRESHOLD = 0.5
 
 
-# === WORKER EN HILO SECUNDARIO ===
 class InferenceWorker(QtCore.QObject):
     result_ready = QtCore.pyqtSignal(list)
 
@@ -37,40 +37,82 @@ class InferenceWorker(QtCore.QObject):
             monitor = sct.monitors[1]
             screenshot = sct.grab(monitor)
             frame = np.array(screenshot)[:, :, :3]
+            pil_img = Image.fromarray(frame).convert("RGB")
+            image_tensor = to_tensor(pil_img).to(DEVICE)
 
-        image = Image.fromarray(frame).convert("RGB")
-        image_tensor = to_tensor(image).to(DEVICE)
+        # OCR completo (para asociar texto a regiones)
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        ocr_data = pytesseract.image_to_data(gray, output_type=pytesseract.Output.DICT)
+
+        ocr_regions = []
+        for i in range(len(ocr_data["text"])):
+            txt = ocr_data["text"][i].strip()
+            if txt == "" or txt.isspace():
+                continue
+            x, y, w, h = ocr_data["left"][i], ocr_data["top"][i], ocr_data["width"][i], ocr_data["height"][i]
+            ocr_regions.append(((x, y, x + w, y + h), txt))
 
         with torch.no_grad():
-            outputs = self.model([image_tensor], None)
+            detections = self.model.detector([image_tensor])[0]
+
+        if len(detections["boxes"]) == 0:
+            print("❌ No se detectaron regiones.")
+            self.result_ready.emit([])
+            return
+
+        boxes = detections["boxes"].cpu()
+        image_tensor_batch = image_tensor.unsqueeze(0)
+        crops = []
+        texts = []
+        valid_boxes = []
+
+        for box in boxes:
+            x1, y1, x2, y2 = map(int, box.tolist())
+            crop_img = frame[y1:y2, x1:x2]
+            if crop_img.shape[0] < 5 or crop_img.shape[1] < 5:
+                continue
+
+            # Convertir crop a tensor normalizado
+            crop_pil = Image.fromarray(cv2.cvtColor(crop_img, cv2.COLOR_BGR2RGB))
+            crop_tensor = to_tensor(crop_pil)
+            crops.append(crop_tensor)
+
+            # Extraer texto OCR para esta región
+            region_texts = [t for (ox1, oy1, ox2, oy2), t in ocr_regions
+                            if ox1 >= x1 and oy1 >= y1 and ox2 <= x2 and oy2 <= y2]
+            joined_text = " ".join(region_texts)
+            texts.append(joined_text if joined_text else "")
+            valid_boxes.append((x1, y1, x2, y2))
+
+        if not crops:
+            print("❌ No hay regiones válidas para procesar.")
+            self.result_ready.emit([])
+            return
+
+        # Inference multimodal real
+        self.model.eval()
+        with torch.no_grad():
+            outputs = self.model.mm_infer(crops, texts)
+
+        pred_probs = torch.softmax(outputs, dim=1)
+        scores, pred_labels = torch.max(pred_probs, dim=1)
 
         detections = []
-        if outputs:
-            logits, targets = outputs[0]
-            pred_probs = torch.softmax(logits, dim=1)
-            pred_scores, pred_labels = torch.max(pred_probs, dim=1)
-
-            for box, label, conf in zip(targets["boxes"], pred_labels, pred_scores):
-                if conf.item() >= CONFIDENCE_THRESHOLD and label.item() < 13:
-                    x1, y1, x2, y2 = map(int, box.tolist())
-                    label_text = LABELS[label.item()]
-                    detections.append(((x1, y1, x2, y2), label_text, conf.item()))
-
-        # Mostrar en consola
-        print("\n🧠 Detecciones actuales:")
-        if not detections:
-            print("❌ No se detectaron dark patterns.")
-        for box, label, conf in detections:
-            print(f"📦 Caja: {box} | Clase: {label} | Confianza: {conf:.2f}")
+        for (box, label, score, text) in zip(valid_boxes, pred_labels, scores, texts):
+            if score.item() < CONFIDENCE_THRESHOLD or label.item() >= 13:
+                continue
+            label_name = LABELS[label.item()]
+            print(f"📦 Caja: {box} | Clase: {label_name} | Confianza: {score:.2f} | Texto: '{text}'")
+            detections.append((box, label_name, score.item()))
 
         self.result_ready.emit(detections)
 
 
-# === INTERFAZ Y VISUALIZACION ===
 class ScreenOverlay(QtWidgets.QWidget):
     def __init__(self):
         super().__init__()
         self.setMouseTracking(True)
+        QtWidgets.QApplication.instance().installEventFilter(self)
         self.detections = []
         self.mouse_pos = QtCore.QPoint(-1, -1)
         self.hovered_box_index = -1
@@ -116,10 +158,10 @@ class ScreenOverlay(QtWidgets.QWidget):
 
     def load_model(self):
         self.model = MultimodalFasterRCNN_EfficientB0(num_classes=13).to(DEVICE)
-        checkpoint = torch.load("multimodal_frcnn_efficientb0_full.pth", map_location=DEVICE)
-        self.model.load_state_dict(checkpoint)
+        self.model.load_state_dict(torch.load("multimodal_frcnn_efficientb0_full.pth", map_location=DEVICE))
         self.model.eval()
 
+        # Creamos el hilo de inferencia
         self.thread = QtCore.QThread()
         self.worker = InferenceWorker(self.model)
         self.worker.moveToThread(self.thread)
@@ -137,7 +179,7 @@ class ScreenOverlay(QtWidgets.QWidget):
             self.thread.start()
 
     def on_detections_ready(self, detections):
-        self.detections = detections  # se sobrescriben, no se acumulan
+        self.detections = detections
         self.thread.quit()
         self.update()
 
@@ -164,26 +206,21 @@ class ScreenOverlay(QtWidgets.QWidget):
 
     def draw_overlay(self, painter):
         painter.setFont(QtGui.QFont("Arial", 10))
-
         for i, (box, label, conf) in enumerate(self.detections):
             x1, y1, x2, y2 = box
-
             if i == self.hovered_box_index:
-                # Hover: borde visible sin fondo
                 painter.setBrush(QtCore.Qt.NoBrush)
-                painter.setPen(QtGui.QPen(QtGui.QColor(255, 0, 0, 220), 2))
+                painter.setPen(QtGui.QPen(QtGui.QColor(255, 0, 0), 2))
                 painter.drawRect(x1, y1, x2 - x1, y2 - y1)
                 painter.setPen(QtGui.QPen(QtGui.QColor(0, 0, 0)))
                 painter.drawText(x1 + 5, y1 - 8, f"{label} ({conf:.2f})")
             else:
-                # Fondo suave y sin borde
-                color = QtGui.QColor(255, 224, 178, 100)
-                painter.setBrush(QtGui.QBrush(color))
+                painter.setBrush(QtGui.QBrush(QtGui.QColor(255, 224, 178, 100)))
                 painter.setPen(QtCore.Qt.NoPen)
                 painter.drawRect(x1, y1, x2 - x1, y2 - y1)
 
 
-# === ENTRADA PRINCIPAL ===
+# === EJECUCIÓN ===
 if __name__ == "__main__":
     app = QtWidgets.QApplication(sys.argv)
     overlay = ScreenOverlay()

@@ -70,13 +70,19 @@ class DarkPatternRegionDataset(torch.utils.data.Dataset):
 class MultimodalFasterRCNN_EfficientB0(nn.Module):
     def __init__(self, num_classes):
         super().__init__()
+        # RPN de Faster R-CNN
         self.detector = fasterrcnn_resnet50_fpn(weights=FasterRCNN_ResNet50_FPN_Weights.DEFAULT)
+        self.detector.eval()
+
+        # CNN para extraer características visuales por región
         self.vision_encoder = efficientnet_b0(weights=EfficientNet_B0_Weights.DEFAULT).features
         self.pool = RoIPool(output_size=(7, 7), spatial_scale=1 / 16)
 
+        # BERT para codificar texto OCR
         self.text_encoder = DistilBertModel.from_pretrained("distilbert-base-uncased")
         self.tokenizer = DistilBertTokenizer.from_pretrained("distilbert-base-uncased")
 
+        # Cabeza multimodal: combina visión + texto
         self.mm_head = nn.Sequential(
             nn.Linear(1280 + 768, 512),
             nn.ReLU(),
@@ -85,8 +91,9 @@ class MultimodalFasterRCNN_EfficientB0(nn.Module):
 
     def forward(self, images, targets=None):
         if self.training:
-            # ENTRENAMIENTO: se entrena el RPN con targets
+            # ENTRENAMIENTO
             _ = self.detector(images, targets)
+
             images_tensor = torch.stack(images)
             features = self.vision_encoder(images_tensor)
             batch_outputs = []
@@ -114,35 +121,29 @@ class MultimodalFasterRCNN_EfficientB0(nn.Module):
             return batch_outputs
 
         else:
-            # INFERENCIA: usamos solo RPN para proponer cajas, y clasificamos con la cabeza multimodal
-            with torch.no_grad():
-                detections = self.detector(images)  # salida con predicciones de cajas
-                images_tensor = torch.stack(images)
-                features = self.vision_encoder(images_tensor)
-                batch_outputs = []
+            # INFERENCIA (solo detección sin texto)
+            detections = self.detector(images)
+            return detections
 
-                for i, det in enumerate(detections):
-                    boxes = det["boxes"]
-                    if boxes.size(0) == 0:
-                        continue
+    def mm_infer(self, crops, texts):
+        """
+        Inferencia multimodal sobre regiones individuales
+        :param crops: lista de tensores [C,H,W]
+        :param texts: lista de strings
+        :return: logits por región
+        """
+        self.eval()
+        crops_tensor = torch.stack(crops).to(device)
+        feats = self.vision_encoder(crops_tensor)
+        pooled = torch.nn.functional.adaptive_avg_pool2d(feats, (1, 1)).squeeze(-1).squeeze(-1)
 
-                    boxes = boxes.to(device)
-                    pooled_feats = self.pool(features[i].unsqueeze(0), [boxes])
-                    pooled_feats = torch.nn.functional.adaptive_avg_pool2d(pooled_feats, (1, 1)).squeeze(-1).squeeze(-1)
+        encoding = self.tokenizer(texts, return_tensors="pt", padding=True, truncation=True)
+        encoding = {k: v.to(device) for k, v in encoding.items()}
+        text_feats = self.text_encoder(**encoding).last_hidden_state[:, 0, :]
 
-                    # Creamos un texto dummy por cada box (porque el modelo espera texto aunque no tengamos OCR)
-                    dummy_texts = [""] * boxes.size(0)
-                    encoding = self.tokenizer(dummy_texts, return_tensors="pt", padding=True, truncation=True)
-                    encoding = {k: v.to(device) for k, v in encoding.items()}
-                    text_feats = self.text_encoder(**encoding).last_hidden_state[:, 0, :]
-
-                    concat_feats = torch.cat([pooled_feats.to(device), text_feats], dim=1)
-                    logits = self.mm_head(concat_feats)
-
-                    batch_outputs.append((logits, {"boxes": boxes.cpu()}))
-
-                return batch_outputs
-
+        concat = torch.cat([pooled, text_feats], dim=1)
+        logits = self.mm_head(concat)
+        return logits
 
 
 # === ENTRENAMIENTO ===
