@@ -5,10 +5,8 @@ import cv2
 import mss
 from PyQt5 import QtWidgets, QtGui, QtCore
 from torchvision.transforms.functional import to_tensor
-from torchvision.models.detection import fasterrcnn_resnet50_fpn
-from transformers import DistilBertTokenizer
 from PIL import Image
-from train_multimodal_detector_alt import MultimodalFasterRCNN_EfficientB0  # Asegúrate de que el archivo esté correctamente definido
+from  train_multimodal_detector_alt import MultimodalFasterRCNN_EfficientB0
 
 # === CONFIG ===
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -21,7 +19,49 @@ LABELS = {
 CONFIDENCE_THRESHOLD = 0.5
 
 
-# === CLASE PRINCIPAL DE INFERENCIA Y PINTADO ===
+# === TRABAJADOR DE INFERENCIA ===
+class InferenceWorker(QtCore.QObject):
+    result_ready = QtCore.pyqtSignal(list)
+
+    def __init__(self, model):
+        super().__init__()
+        self.model = model
+        self.running = True
+
+    @QtCore.pyqtSlot()
+    def run(self):
+        if not self.running:
+            return
+
+        # Captura de pantalla
+        with mss.mss() as sct:
+            monitor = sct.monitors[1]
+            screenshot = sct.grab(monitor)
+            frame = np.array(screenshot)[:, :, :3]
+
+        image = Image.fromarray(frame).convert("RGB")
+        image_tensor = to_tensor(image).to(DEVICE)
+
+        # Inferencia con el modelo multimodal
+        with torch.no_grad():
+            outputs = self.model([image_tensor], None)
+
+        detections = []
+        if outputs:
+            logits, targets = outputs[0]
+            pred_probs = torch.softmax(logits, dim=1)
+            pred_scores, pred_labels = torch.max(pred_probs, dim=1)
+
+            for box, label, conf in zip(targets["boxes"], pred_labels, pred_scores):
+                if conf.item() >= CONFIDENCE_THRESHOLD and label.item() < 13:
+                    x1, y1, x2, y2 = map(int, box.tolist())
+                    label_text = LABELS[label.item()]
+                    detections.append(((x1, y1, x2, y2), label_text, conf.item()))
+
+        self.result_ready.emit(detections)
+
+
+# === VISUALIZACIÓN ===
 class ScreenOverlay(QtWidgets.QWidget):
     def __init__(self):
         super().__init__()
@@ -29,6 +69,7 @@ class ScreenOverlay(QtWidgets.QWidget):
         self.detections = []
         self.mouse_pos = QtCore.QPoint(-1, -1)
         self.hovered_box_index = -1
+        self.running = True
         self.setup_ui()
         self.load_model()
         self.start_timer()
@@ -54,59 +95,45 @@ class ScreenOverlay(QtWidgets.QWidget):
         self.close_button.clicked.connect(self.close)
         layout.addWidget(self.close_button)
 
-        self.refresh_button = QtWidgets.QPushButton("🔄 Detectar")
-        self.refresh_button.setFixedSize(140, 40)
-        self.refresh_button.setStyleSheet("font-size: 16px; background-color: rgba(255,255,255,160); border: none;")
-        self.refresh_button.clicked.connect(self.run_detection)
-        layout.addWidget(self.refresh_button)
+        self.toggle_button = QtWidgets.QPushButton("⏸️ Pausar")
+        self.toggle_button.setFixedSize(140, 40)
+        self.toggle_button.setStyleSheet("font-size: 16px; background-color: rgba(255,255,255,160); border: none;")
+        self.toggle_button.clicked.connect(self.toggle_detection)
+        layout.addWidget(self.toggle_button)
 
         self.control_panel.setLayout(layout)
         self.control_panel.show()
+
+    def toggle_detection(self):
+        self.running = not self.running
+        self.worker.running = self.running
+        self.toggle_button.setText("▶️ Reanudar" if not self.running else "⏸️ Pausar")
 
     def load_model(self):
         self.model = MultimodalFasterRCNN_EfficientB0(num_classes=13).to(DEVICE)
         checkpoint = torch.load("multimodal_frcnn_efficientb0_full.pth", map_location=DEVICE)
         self.model.load_state_dict(checkpoint)
         self.model.eval()
-        self.tokenizer = DistilBertTokenizer.from_pretrained("distilbert-base-uncased")
+
+        self.thread = QtCore.QThread()
+        self.worker = InferenceWorker(self.model)
+        self.worker.moveToThread(self.thread)
+        self.thread.started.connect(self.worker.run)
+        self.worker.result_ready.connect(self.on_detections_ready)
 
     def start_timer(self):
         self.timer = QtCore.QTimer()
-        self.timer.timeout.connect(self.run_detection)
-        self.timer.setInterval(3000)
+        self.timer.timeout.connect(self.safe_start_thread)
+        self.timer.setInterval(2000)  # milisegundos
         self.timer.start()
 
-    def run_detection(self):
-        with mss.mss() as sct:
-            monitor = sct.monitors[1]
-            screenshot = sct.grab(monitor)
-            frame = np.array(screenshot)[:, :, :3]
+    def safe_start_thread(self):
+        if self.running and not self.thread.isRunning():
+            self.thread.start()
 
-        image = Image.fromarray(frame).convert("RGB")
-        image_tensor = to_tensor(image).to(DEVICE)
-
-        # Llamada al modelo con imagen como lista
-        with torch.no_grad():
-            detections_batch = self.model([image_tensor], None)
-
-        if not detections_batch or not detections_batch[0]:
-            self.detections = []
-            self.update()
-            return
-
-        boxes, labels, confidences = [], [], []
-        for logits, targets in detections_batch:
-            pred_probs = torch.softmax(logits, dim=1)
-            pred_scores, pred_labels = torch.max(pred_probs, dim=1)
-
-            for box, label, conf in zip(targets["boxes"], pred_labels, pred_scores):
-                if conf.item() >= CONFIDENCE_THRESHOLD and label.item() < 13:
-                    x1, y1, x2, y2 = map(int, box.tolist())
-                    boxes.append((x1, y1, x2, y2))
-                    labels.append(LABELS[label.item()])
-                    confidences.append(conf.item())
-
-        self.detections = list(zip(boxes, labels, confidences))
+    def on_detections_ready(self, detections):
+        self.detections = detections
+        self.thread.quit()
         self.update()
 
     def eventFilter(self, source, event):
