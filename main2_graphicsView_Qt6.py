@@ -4,12 +4,13 @@ import numpy as np
 import cv2
 import mss
 import pytesseract
-from PyQt5 import QtWidgets, QtGui, QtCore
+from PyQt6.QtWidgets import QApplication, QGraphicsView, QGraphicsScene, QGraphicsRectItem, QGraphicsSimpleTextItem, QPushButton, QFrame
+from PyQt6.QtGui import QBrush, QPen, QColor, QPainter
+from PyQt6.QtCore import Qt, QRectF, QTimer, QThread, QObject, pyqtSignal, pyqtSlot
 from torchvision.transforms import Compose, Resize, ToTensor
 from torchvision.transforms.functional import to_tensor
 from PIL import Image
 from train_multimodal_detector_alt import MultimodalFasterRCNN_EfficientB0
-from PyQt5.QtCore import QRectF
 
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 LABELS = {
@@ -20,8 +21,8 @@ LABELS = {
 }
 CONFIDENCE_THRESHOLD = 0.5
 
-class InferenceWorker(QtCore.QObject):
-    result_ready = QtCore.pyqtSignal(list)
+class InferenceWorker(QObject):
+    result_ready = pyqtSignal(list)
 
     def __init__(self, model):
         super().__init__()
@@ -29,7 +30,7 @@ class InferenceWorker(QtCore.QObject):
         self.running = True
         self.crop_transform = Compose([Resize((224, 224)), ToTensor()])
 
-    @QtCore.pyqtSlot()
+    @pyqtSlot()
     def run(self):
         if not self.running:
             return
@@ -87,57 +88,50 @@ class InferenceWorker(QtCore.QObject):
             detections.append((box, label_name, score.item()))
         self.result_ready.emit(detections)
 
-class DetectionBox(QtWidgets.QGraphicsRectItem):
+class DetectionBox(QGraphicsRectItem):
     def __init__(self, rect, label, confidence):
-        super().__init__(QtCore.QRectF(*rect))
+        super().__init__(QRectF(*rect))
         self.setAcceptHoverEvents(True)
-        self.setAcceptedMouseButtons(QtCore.Qt.NoButton)
-        self.setFlag(QtWidgets.QGraphicsItem.ItemIsSelectable, False)
-        self.setFlag(QtWidgets.QGraphicsItem.ItemIsFocusable, False)
-        self.setFlag(QtWidgets.QGraphicsItem.ItemIgnoresInput, True)  # <- PASA clics a lo que hay debajo
+        self.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
         self.setZValue(1)
-        self.default_brush = QtGui.QBrush(QtGui.QColor(255, 224, 178, 100))
-        self.setBrush(self.default_brush)
-        self.setPen(QtGui.QPen(QtCore.Qt.NoPen))
+        self.setBrush(QBrush(QColor(255, 224, 178, 100)))
+        self.setPen(QPen(Qt.PenStyle.NoPen))
         self.label = label
         self.confidence = confidence
-        self.text = QtWidgets.QGraphicsSimpleTextItem(f"{label} ({confidence:.2f})", self)
-        self.text.setBrush(QtGui.QBrush(QtCore.Qt.black))
+        self.text = QGraphicsSimpleTextItem(f"{label} ({confidence:.2f})", self)
+        self.text.setBrush(QBrush(Qt.GlobalColor.black))
         self.text.setZValue(2)
         self.text.setPos(rect[0] + 5, rect[1] - 20)
         self.text.setVisible(False)
         self.text.setAcceptHoverEvents(False)
-        self.text.setAcceptedMouseButtons(QtCore.Qt.NoButton)
-        self.text.setFlag(QtWidgets.QGraphicsItem.ItemIsSelectable, False)
-        self.text.setFlag(QtWidgets.QGraphicsItem.ItemIsFocusable, False)
-        self.text.setFlag(QtWidgets.QGraphicsItem.ItemIgnoresInput, True)
+        self.text.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
 
     def hoverEnterEvent(self, event):
-        self.setPen(QtGui.QPen(QtGui.QColor(255, 0, 0), 2))
+        self.setPen(QPen(QColor(255, 0, 0), 2))
         self.text.setVisible(True)
         super().hoverEnterEvent(event)
 
     def hoverLeaveEvent(self, event):
-        self.setPen(QtGui.QPen(QtCore.Qt.NoPen))
+        self.setPen(QPen(Qt.PenStyle.NoPen))
         self.text.setVisible(False)
         super().hoverLeaveEvent(event)
 
-class OverlayGraphicsView(QtWidgets.QGraphicsView):
+class OverlayGraphicsView(QGraphicsView):
     def __init__(self):
         super().__init__()
-        self.setWindowFlags(QtCore.Qt.FramelessWindowHint | QtCore.Qt.WindowStaysOnTopHint)
-        self.setAttribute(QtCore.Qt.WA_TranslucentBackground)
+        self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setStyleSheet("background: transparent;")
-        self.setFrameShape(QtWidgets.QFrame.NoFrame)
-        self.setAlignment(QtCore.Qt.AlignLeft | QtCore.Qt.AlignTop)
-        self.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
-        self.setVerticalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setMouseTracking(True)
-        self.setRenderHint(QtGui.QPainter.Antialiasing)
-        self.setAttribute(QtCore.Qt.WA_TransparentForMouseEvents, True)
-        self.setViewportUpdateMode(QtWidgets.QGraphicsView.FullViewportUpdate)
-        self.setScene(QtWidgets.QGraphicsScene(self))
-        self.setSceneRect(QRectF(QtWidgets.QApplication.primaryScreen().geometry()))
+        self.setRenderHint(QPainter.RenderHint.Antialiasing)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setViewportUpdateMode(QGraphicsView.ViewportUpdateMode.FullViewportUpdate)
+        self.setScene(QGraphicsScene(self))
+        self.setSceneRect(QRectF(QApplication.primaryScreen().geometry()))
         self.showFullScreen()
 
         self.boxes = []
@@ -147,21 +141,23 @@ class OverlayGraphicsView(QtWidgets.QGraphicsView):
         self.start_timer()
 
     def create_buttons(self):
-        self.pause_button = QtWidgets.QPushButton("⏸️ Pausar")
-        self.pause_button.setStyleSheet("font-size: 16px; background-color: white; border: none;")
-        self.pause_button.setFixedSize(140, 40)
-        self.pause_button.clicked.connect(self.toggle_detection)
-        proxy_pause = self.scene().addWidget(self.pause_button)
+        pause_button = QPushButton("⏸️ Pausar")
+        pause_button.setStyleSheet("font-size: 16px; background-color: white; border: none;")
+        pause_button.setFixedSize(140, 40)
+        pause_button.clicked.connect(self.toggle_detection)
+        proxy_pause = self.scene().addWidget(pause_button)
         proxy_pause.setZValue(10)
         proxy_pause.setPos(30, 30)
 
-        self.close_button = QtWidgets.QPushButton("❌ Cerrar")
-        self.close_button.setStyleSheet("font-size: 16px; background-color: white; border: none;")
-        self.close_button.setFixedSize(140, 40)
-        self.close_button.clicked.connect(QtWidgets.QApplication.quit)
-        proxy_close = self.scene().addWidget(self.close_button)
+        close_button = QPushButton("❌ Cerrar")
+        close_button.setStyleSheet("font-size: 16px; background-color: white; border: none;")
+        close_button.setFixedSize(140, 40)
+        close_button.clicked.connect(QApplication.quit)
+        proxy_close = self.scene().addWidget(close_button)
         proxy_close.setZValue(10)
         proxy_close.setPos(180, 30)
+
+        self.pause_button = pause_button
 
     def toggle_detection(self):
         self.running = not self.running
@@ -173,14 +169,14 @@ class OverlayGraphicsView(QtWidgets.QGraphicsView):
         self.model.load_state_dict(torch.load("multimodal_frcnn_efficientb0_full.pth", map_location=DEVICE))
         self.model.eval()
 
-        self.thread = QtCore.QThread()
+        self.thread = QThread()
         self.worker = InferenceWorker(self.model)
         self.worker.moveToThread(self.thread)
         self.thread.started.connect(self.worker.run)
         self.worker.result_ready.connect(self.on_detections_ready)
 
     def start_timer(self):
-        self.timer = QtCore.QTimer()
+        self.timer = QTimer()
         self.timer.timeout.connect(self.safe_start_thread)
         self.timer.setInterval(2000)
         self.timer.start()
@@ -203,6 +199,6 @@ class OverlayGraphicsView(QtWidgets.QGraphicsView):
         self.thread.quit()
 
 if __name__ == "__main__":
-    app = QtWidgets.QApplication(sys.argv)
+    app = QApplication(sys.argv)
     overlay = OverlayGraphicsView()
-    sys.exit(app.exec_())
+    sys.exit(app.exec())
