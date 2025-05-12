@@ -91,6 +91,7 @@ class DetectionBox(QtWidgets.QGraphicsRectItem):
     def __init__(self, rect, label, confidence):
         super().__init__(QtCore.QRectF(*rect))
         self.setAcceptHoverEvents(True)
+        self.setAcceptedMouseButtons(QtCore.Qt.NoButton)
         self.setZValue(1)  # menor Z = mayor prioridad de selección
         self.default_brush = QtGui.QBrush(QtGui.QColor(255, 224, 178, 100))
         self.setBrush(self.default_brush)
