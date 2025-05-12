@@ -9,6 +9,8 @@ from torchvision.transforms import Compose, Resize, ToTensor
 from torchvision.transforms.functional import to_tensor
 from PIL import Image
 from train_multimodal_detector_alt import MultimodalFasterRCNN_EfficientB0
+from PyQt5.QtCore import QRectF
+
 
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 LABELS = {
@@ -96,21 +98,21 @@ class DetectionBox(QtWidgets.QGraphicsRectItem):
         self.setAcceptHoverEvents(True)
         self.default_brush = QtGui.QBrush(QtGui.QColor(255, 224, 178, 100))
         self.setBrush(self.default_brush)
-        self.setPen(QtCore.Qt.NoPen)
+        self.setPen(QtGui.QPen(QtCore.Qt.NoPen))
         self.text = QtWidgets.QGraphicsSimpleTextItem(f"{label} ({confidence:.2f})", self)
         self.text.setBrush(QtGui.QBrush(QtCore.Qt.black))
         self.text.setPos(rect[0] + 5, rect[1] - 20)
         self.text.setVisible(False)
 
     def hoverEnterEvent(self, event):
-        self.setBrush(QtCore.Qt.NoBrush)
+        self.setBrush(QtGui.QPen(QtCore.Qt.NoBrush))
         self.setPen(QtGui.QPen(QtGui.QColor(255, 0, 0), 2))
         self.text.setVisible(True)
         super().hoverEnterEvent(event)
 
     def hoverLeaveEvent(self, event):
         self.setBrush(self.default_brush)
-        self.setPen(QtCore.Qt.NoPen)
+        self.setPen(QtGui.QPen(QtCore.Qt.NoPen))
         self.text.setVisible(False)
         super().hoverLeaveEvent(event)
 
@@ -128,7 +130,7 @@ class OverlayGraphicsView(QtWidgets.QGraphicsView):
         self.setMouseTracking(True)
         self.scene = QtWidgets.QGraphicsScene(self)
         self.setScene(self.scene)
-        self.setSceneRect(QtWidgets.QApplication.primaryScreen().geometry())
+        self.setSceneRect(QRectF(QtWidgets.QApplication.primaryScreen().geometry()))
         self.setRenderHint(QtGui.QPainter.Antialiasing)
         self.setAttribute(QtCore.Qt.WA_TransparentForMouseEvents, True)
         self.setViewportUpdateMode(QtWidgets.QGraphicsView.FullViewportUpdate)
@@ -136,7 +138,7 @@ class OverlayGraphicsView(QtWidgets.QGraphicsView):
 
         self.control_panel = QtWidgets.QWidget()
         self.control_panel.setWindowFlags(QtCore.Qt.FramelessWindowHint | QtCore.Qt.WindowStaysOnTopHint)
-        self.control_panel.setStyleSheet("background-color: rgba(255,255,255,180); border-radius: 10px;")
+        self.control_panel.setStyleSheet("background-color: transparent;")
         self.control_panel.setGeometry(30, 30, 320, 80)
         layout = QtWidgets.QHBoxLayout()
         self.close_button = QtWidgets.QPushButton("❌ Cerrar")
