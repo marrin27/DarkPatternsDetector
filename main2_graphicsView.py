@@ -92,7 +92,7 @@ class DetectionBox(QtWidgets.QGraphicsRectItem):
         super().__init__(QtCore.QRectF(*rect))
         self.setAcceptHoverEvents(True)
         self.setAcceptedMouseButtons(QtCore.Qt.NoButton)
-        self.setZValue(1)  # menor Z = mayor prioridad de selección
+        self.setZValue(1)
         self.default_brush = QtGui.QBrush(QtGui.QColor(255, 224, 178, 100))
         self.setBrush(self.default_brush)
         self.setPen(QtGui.QPen(QtCore.Qt.NoPen))
@@ -103,8 +103,14 @@ class DetectionBox(QtWidgets.QGraphicsRectItem):
         self.text.setZValue(2)
         self.text.setPos(rect[0] + 5, rect[1] - 20)
         self.text.setVisible(False)
+        self.text.setAcceptHoverEvents(False)
+        self.text.setAcceptedMouseButtons(QtCore.Qt.NoButton)
+        self.text.setFlag(QtWidgets.QGraphicsItem.ItemIsSelectable, False)
+        self.text.setFlag(QtWidgets.QGraphicsItem.ItemIsFocusable, False)
 
     def hoverEnterEvent(self, event):
+        if not self.isUnderMouse():
+            return
         self.setBrush(QtGui.QBrush(QtCore.Qt.NoBrush))
         self.setPen(QtGui.QPen(QtGui.QColor(255, 0, 0), 2))
         self.text.setVisible(True)
@@ -185,9 +191,9 @@ class OverlayGraphicsView(QtWidgets.QGraphicsView):
     def on_detections_ready(self, detections):
         self.scene().clear()
         self.create_buttons()
-        for priority, ((x1, y1, x2, y2), label, conf) in enumerate(detections[::-1]):  # invertimos prioridad
+        for priority, ((x1, y1, x2, y2), label, conf) in enumerate(detections[::-1]):
             box = DetectionBox((x1, y1, x2 - x1, y2 - y1), label, conf)
-            box.setZValue(priority)  # primero en la lista = más alto
+            box.setZValue(priority)
             self.scene().addItem(box)
         self.thread.quit()
 
