@@ -92,6 +92,10 @@ class DetectionBox(QtWidgets.QGraphicsRectItem):
         super().__init__(QtCore.QRectF(*rect))
         self.setAcceptHoverEvents(True)
         self.setAcceptedMouseButtons(QtCore.Qt.NoButton)
+        self.setFlag(QtWidgets.QGraphicsItem.ItemIsSelectable, False)
+        self.setFlag(QtWidgets.QGraphicsItem.ItemIsFocusable, False)
+        self.setFlag(QtWidgets.QGraphicsItem.ItemIgnoresInput, True)  # <- PASA clics a lo que hay debajo
+        self.setZValue(1)
         self.default_brush = QtGui.QBrush(QtGui.QColor(255, 224, 178, 100))
         self.setBrush(self.default_brush)
         self.setPen(QtGui.QPen(QtCore.Qt.NoPen))
@@ -106,10 +110,9 @@ class DetectionBox(QtWidgets.QGraphicsRectItem):
         self.text.setAcceptedMouseButtons(QtCore.Qt.NoButton)
         self.text.setFlag(QtWidgets.QGraphicsItem.ItemIsSelectable, False)
         self.text.setFlag(QtWidgets.QGraphicsItem.ItemIsFocusable, False)
+        self.text.setFlag(QtWidgets.QGraphicsItem.ItemIgnoresInput, True)
 
     def hoverEnterEvent(self, event):
-        if not self.isUnderMouse():
-            return
         self.setPen(QtGui.QPen(QtGui.QColor(255, 0, 0), 2))
         self.text.setVisible(True)
         super().hoverEnterEvent(event)
