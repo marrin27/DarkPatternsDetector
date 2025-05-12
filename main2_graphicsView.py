@@ -92,7 +92,6 @@ class DetectionBox(QtWidgets.QGraphicsRectItem):
         super().__init__(QtCore.QRectF(*rect))
         self.setAcceptHoverEvents(True)
         self.setAcceptedMouseButtons(QtCore.Qt.NoButton)
-        self.setZValue(1)
         self.default_brush = QtGui.QBrush(QtGui.QColor(255, 224, 178, 100))
         self.setBrush(self.default_brush)
         self.setPen(QtGui.QPen(QtCore.Qt.NoPen))
@@ -111,13 +110,11 @@ class DetectionBox(QtWidgets.QGraphicsRectItem):
     def hoverEnterEvent(self, event):
         if not self.isUnderMouse():
             return
-        self.setBrush(QtGui.QBrush(QtCore.Qt.NoBrush))
         self.setPen(QtGui.QPen(QtGui.QColor(255, 0, 0), 2))
         self.text.setVisible(True)
         super().hoverEnterEvent(event)
 
     def hoverLeaveEvent(self, event):
-        self.setBrush(self.default_brush)
         self.setPen(QtGui.QPen(QtCore.Qt.NoPen))
         self.text.setVisible(False)
         super().hoverLeaveEvent(event)
@@ -140,6 +137,7 @@ class OverlayGraphicsView(QtWidgets.QGraphicsView):
         self.setSceneRect(QRectF(QtWidgets.QApplication.primaryScreen().geometry()))
         self.showFullScreen()
 
+        self.boxes = []
         self.running = True
         self.load_model()
         self.create_buttons()
@@ -189,12 +187,16 @@ class OverlayGraphicsView(QtWidgets.QGraphicsView):
             self.thread.start()
 
     def on_detections_ready(self, detections):
-        self.scene().clear()
-        self.create_buttons()
+        for box in self.boxes:
+            self.scene().removeItem(box)
+        self.boxes.clear()
+
         for priority, ((x1, y1, x2, y2), label, conf) in enumerate(detections[::-1]):
             box = DetectionBox((x1, y1, x2 - x1, y2 - y1), label, conf)
             box.setZValue(priority)
             self.scene().addItem(box)
+            self.boxes.append(box)
+
         self.thread.quit()
 
 if __name__ == "__main__":
