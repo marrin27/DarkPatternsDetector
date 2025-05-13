@@ -22,9 +22,15 @@ LABELS = {
 CONFIDENCE_THRESHOLD = 0.5
 
 class InferenceWorker(QObject):
+    """
+    Clase que realiza la inferencia del modelo en un hilo separado.
+    """
     result_ready = pyqtSignal(list)
 
     def __init__(self, model):
+        """
+        Inicializa el trabajador de inferencia con el modelo y las transformaciones necesarias.
+        """
         super().__init__()
         self.model = model
         self.running = True
@@ -32,11 +38,16 @@ class InferenceWorker(QObject):
 
     @pyqtSlot()
     def run(self):
+        """
+        Método principal que realiza la detección en tiempo real.
+        Captura la pantalla, procesa la imagen, ejecuta OCR y realiza inferencia con el modelo.
+        """
         if not self.running:
             return
 
         print("\n🔁 Nueva ronda de detección:")
 
+        # Captura de pantalla
         with mss.mss() as sct:
             monitor = sct.monitors[1]
             screenshot = sct.grab(monitor)
@@ -44,23 +55,25 @@ class InferenceWorker(QObject):
             pil_img = Image.fromarray(frame).convert("RGB")
             image_tensor = to_tensor(pil_img).to(DEVICE)
 
-        # Convertir a escala de grises
+        # Convertir a escala de grises para OCR
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
 
-        # Ejecutar OCR sobre imagen mejorada
+        # Ejecutar OCR sobre la imagen
         custom_oem_psm = r'--oem 3 --psm 6'
         ocr_data = pytesseract.image_to_data(gray, output_type=pytesseract.Output.DICT, config=custom_oem_psm)
 
-
+        # Extraer regiones de texto detectadas por OCR
         ocr_regions = [((l, t, l+w, t+h), txt.strip())
                        for l, t, w, h, txt in zip(ocr_data["left"], ocr_data["top"],
                                                  ocr_data["width"], ocr_data["height"],
                                                  ocr_data["text"])
                        if txt.strip()]
 
+        # Inferencia del modelo
         with torch.no_grad():
             detections = self.model.detector([image_tensor])[0]
 
+        # Procesar las detecciones
         boxes = detections["boxes"].cpu()
         crops, texts, valid_boxes = [], [], []
 
@@ -81,6 +94,7 @@ class InferenceWorker(QObject):
             self.result_ready.emit([])
             return
 
+        # Inferencia multimodal
         outputs = self.model.mm_infer(crops, texts)
         pred_probs = torch.softmax(outputs, dim=1)
         scores, pred_labels = torch.max(pred_probs, dim=1)
@@ -95,9 +109,15 @@ class InferenceWorker(QObject):
         self.result_ready.emit(detections)
 
 class DetectionBox(QGraphicsRectItem):
+    """
+    Clase que representa una caja de detección en la superposición gráfica.
+    """
     all_boxes = []
 
     def __init__(self, rect, label, confidence):
+        """
+        Inicializa una caja de detección con su posición, etiqueta y confianza.
+        """
         super().__init__(QRectF(*rect))
         self.setAcceptHoverEvents(True)
         self.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
@@ -118,7 +138,10 @@ class DetectionBox(QGraphicsRectItem):
         DetectionBox.all_boxes.append(self)
 
     def hoverEnterEvent(self, event):
-        # Determinar si este es el más pequeño que contiene el punto
+        """
+        Evento que se activa al pasar el cursor sobre una caja.
+        Resalta la caja más pequeña que contiene el cursor.
+        """
         cursor_pos = event.scenePos()
         smallest = min(
             (box for box in DetectionBox.all_boxes if box.contains(cursor_pos)),
@@ -136,6 +159,10 @@ class DetectionBox(QGraphicsRectItem):
         super().hoverEnterEvent(event)
 
     def hoverLeaveEvent(self, event):
+        """
+        Evento que se activa al salir el cursor de una caja.
+        Restaura el estilo de las cajas.
+        """
         for box in DetectionBox.all_boxes:
             box.setBrush(QBrush(QColor(255, 224, 178, 50)))
             box.setPen(box.default_pen)
@@ -143,7 +170,13 @@ class DetectionBox(QGraphicsRectItem):
         super().hoverLeaveEvent(event)
 
 class OverlayGraphicsView(QGraphicsView):
+    """
+    Clase principal que gestiona la superposición gráfica y la interacción del usuario.
+    """
     def __init__(self):
+        """
+        Inicializa la vista gráfica, los botones y el modelo.
+        """
         super().__init__()
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
@@ -189,6 +222,9 @@ class OverlayGraphicsView(QGraphicsView):
         self.start_timer()
 
     def toggle_detection(self):
+        """
+        Pausa o reanuda la detección en tiempo real.
+        """
         self.running = not self.running
         self.worker.running = self.running
         self.pause_button.setText("▶️ Reanudar" if not self.running else "⏸️ Pausar")
@@ -197,6 +233,9 @@ class OverlayGraphicsView(QGraphicsView):
             self.clear_overlay()
 
     def clear_overlay(self):
+        """
+        Limpia todas las cajas de detección de la superposición.
+        """
         for box in self.boxes:
             self.scene().removeItem(box)
         self.boxes.clear()
@@ -204,6 +243,9 @@ class OverlayGraphicsView(QGraphicsView):
 
 
     def load_model(self):
+        """
+        Carga el modelo de detección y configura el hilo de inferencia.
+        """
         self.model = MultimodalFasterRCNN_EfficientB0(num_classes=13).to(DEVICE)
         self.model.load_state_dict(torch.load("multimodal_frcnn_efficientb0_full.pth", map_location=DEVICE))
         self.model.eval()
@@ -215,16 +257,26 @@ class OverlayGraphicsView(QGraphicsView):
         self.worker.result_ready.connect(self.on_detections_ready)
 
     def start_timer(self):
+        """
+        Inicia un temporizador para ejecutar la detección periódicamente.
+        """
         self.timer = QTimer()
         self.timer.timeout.connect(self.safe_start_thread)
         self.timer.setInterval(2000)
         self.timer.start()
 
     def safe_start_thread(self):
+        """
+        Inicia el hilo de inferencia de manera segura si no está en ejecución.
+        """
         if self.running and not self.thread.isRunning():
             self.thread.start()
 
     def on_detections_ready(self, detections):
+        """
+        Maneja las detecciones recibidas del hilo de inferencia.
+        Actualiza la superposición gráfica con las nuevas cajas.
+        """
         for box in self.boxes:
             self.scene().removeItem(box)
         self.boxes.clear()
@@ -239,6 +291,9 @@ class OverlayGraphicsView(QGraphicsView):
         self.thread.quit()
 
 if __name__ == "__main__":
+    """
+    Punto de entrada principal de la aplicación.
+    """
     app = QApplication(sys.argv)
     overlay = OverlayGraphicsView()
     sys.exit(app.exec())
