@@ -12,7 +12,13 @@ from torchvision.models import efficientnet_b0
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 class MultimodalHead(nn.Module):
+    """
+    Cabeza multimodal que combina características visuales y textuales.
+    """
     def __init__(self, visual_dim, text_dim, num_classes):
+        """
+        Inicializa la cabeza multimodal con dimensiones de entrada y salida.
+        """
         super().__init__()
         self.text_encoder = BertModel.from_pretrained("bert-base-multilingual-cased")
         for param in self.text_encoder.parameters():
@@ -21,6 +27,9 @@ class MultimodalHead(nn.Module):
         self.fc = nn.Linear(visual_dim + text_dim, num_classes)
 
     def forward(self, roi_feats, texts):
+        """
+        Combina características visuales y textuales para generar predicciones.
+        """
         tokens = self.tokenizer(texts, padding=True, truncation=True, return_tensors="pt", max_length=128)
         input_ids = tokens.input_ids.to(roi_feats.device)
         attention_mask = tokens.attention_mask.to(roi_feats.device)
@@ -45,7 +54,13 @@ class EfficientNetBackbone(nn.Module):
         return {"0": self.features(x)}
 
 class MultimodalFasterRCNN_EfficientB0(nn.Module):
+    """
+    Modelo multimodal que combina Faster R-CNN con EfficientNet y BERT.
+    """
     def __init__(self, num_classes):
+        """
+        Inicializa el modelo con un detector Faster R-CNN, un codificador visual y un codificador de texto.
+        """
         super().__init__()
 
         self.backbone = EfficientNetBackbone()
@@ -64,6 +79,9 @@ class MultimodalFasterRCNN_EfficientB0(nn.Module):
         self.mm_head = MultimodalHead(visual_dim=1024, text_dim=768, num_classes=num_classes)
 
     def forward(self, images, targets=None, ocr_texts_per_image=None):
+        """
+        Realiza el paso hacia adelante para entrenamiento o inferencia.
+        """
         if self.training and targets is not None:
             loss_dict = self.detector(images, targets)
 

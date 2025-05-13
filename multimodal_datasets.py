@@ -12,7 +12,13 @@ imagenet_std = [0.229, 0.224, 0.225]
 
 
 class DarkPatternFullImageDataset(Dataset):
+    """
+    Dataset para manejar imágenes completas con anotaciones de patrones oscuros.
+    """
     def __init__(self, json_path, image_root):
+        """
+        Inicializa el dataset con las rutas de las imágenes y el archivo JSON de anotaciones.
+        """
         super().__init__()
         self.image_root = image_root
         with open(json_path, "r", encoding="utf-8") as f:
@@ -35,9 +41,15 @@ class DarkPatternFullImageDataset(Dataset):
         )
 
     def __len__(self):
+        """
+        Devuelve el número de imágenes en el dataset.
+        """
         return len(self.image_ids)
 
     def __getitem__(self, idx):
+        """
+        Devuelve una imagen y sus anotaciones correspondientes.
+        """
         image_id = self.image_ids[idx]
         filename = self.image_id_to_filename[image_id]
         image_path = os.path.join(self.image_root, filename)
@@ -63,7 +75,13 @@ class DarkPatternFullImageDataset(Dataset):
         # Ensure texts is a list of strings
         return image_tensor, target, texts
 class MultimodalRegionDataset(Dataset):
+    """
+    Dataset para manejar regiones específicas de imágenes con texto OCR.
+    """
     def __init__(self, json_path, image_root, tokenizer):
+        """
+        Inicializa el dataset con las rutas de las imágenes, anotaciones y un tokenizador.
+        """
         self.image_root = image_root
         self.tokenizer = tokenizer
 
@@ -87,9 +105,15 @@ class MultimodalRegionDataset(Dataset):
         ])
 
     def __len__(self):
+        """
+        Devuelve el número de imágenes en el dataset.
+        """
         return len(self.image_ids)
 
     def __getitem__(self, idx):
+        """
+        Devuelve una imagen y sus anotaciones correspondientes.
+        """
         img_id = self.image_ids[idx]
         file_name = self.id_to_filename[img_id]
         image_path = os.path.join(self.image_root, file_name)
