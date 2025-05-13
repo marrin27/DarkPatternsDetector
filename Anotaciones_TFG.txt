@@ -91,4 +91,18 @@ Necesitaria que con la información proporcionada sacases el texto de cada bbox 
 ---------------------------------------------------------------------------------------------------------------------------------
 
 
-una pregunta: Esta IA o una IA en general podria clasificar una misma imagen en dos etiquetas diferentes?
+MEJOR FILTRO
+
+ # Convertir a escala de grises
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+
+        # Mejorar contraste y reducir ruido
+        enhanced = cv2.bilateralFilter(gray, d=9, sigmaColor=75, sigmaSpace=75)
+
+        # Aplicar umbral adaptativo
+        thresh = cv2.adaptiveThreshold(enhanced, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
+                                       cv2.THRESH_BINARY, 11, 2)
+
+        # Ejecutar OCR sobre imagen mejorada
+        custom_oem_psm = r'--oem 3 --psm 6'
+        ocr_data = pytesseract.image_to_data(enhanced, output_type=pytesseract.Output.DICT, config=custom_oem_psm)

@@ -44,8 +44,21 @@ class InferenceWorker(QObject):
             pil_img = Image.fromarray(frame).convert("RGB")
             image_tensor = to_tensor(pil_img).to(DEVICE)
 
+        # Convertir a escala de grises
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        ocr_data = pytesseract.image_to_data(gray, output_type=pytesseract.Output.DICT)
+
+        # Mejorar contraste y reducir ruido
+        enhanced = cv2.bilateralFilter(gray, d=9, sigmaColor=75, sigmaSpace=75)
+
+        # Aplicar umbral adaptativo
+        thresh = cv2.adaptiveThreshold(enhanced, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
+                                       cv2.THRESH_BINARY, 11, 2)
+
+        # Ejecutar OCR sobre imagen mejorada
+        custom_oem_psm = r'--oem 3 --psm 6'
+        ocr_data = pytesseract.image_to_data(enhanced, output_type=pytesseract.Output.DICT, config=custom_oem_psm)
+
+
         ocr_regions = [((l, t, l+w, t+h), txt.strip())
                        for l, t, w, h, txt in zip(ocr_data["left"], ocr_data["top"],
                                                  ocr_data["width"], ocr_data["height"],
@@ -89,15 +102,19 @@ class InferenceWorker(QObject):
         self.result_ready.emit(detections)
 
 class DetectionBox(QGraphicsRectItem):
+    all_boxes = []
+
     def __init__(self, rect, label, confidence):
         super().__init__(QRectF(*rect))
         self.setAcceptHoverEvents(True)
         self.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
-        self.setZValue(1)
-        self.setBrush(QBrush(QColor(255, 224, 178, 100)))
-        self.setPen(QPen(Qt.PenStyle.NoPen))
+        self.default_pen = QPen(QColor(255, 224, 178), 1)
+        self.hover_pen = QPen(QColor(255, 224, 178), 2)
+        self.setBrush(QBrush(QColor(255, 224, 178, 50)))
+        self.setPen(self.default_pen)
         self.label = label
         self.confidence = confidence
+        self.rect_data = rect
         self.text = QGraphicsSimpleTextItem(f"{label} ({confidence:.2f})", self)
         self.text.setBrush(QBrush(Qt.GlobalColor.black))
         self.text.setZValue(2)
@@ -105,14 +122,30 @@ class DetectionBox(QGraphicsRectItem):
         self.text.setVisible(False)
         self.text.setAcceptHoverEvents(False)
         self.text.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+        DetectionBox.all_boxes.append(self)
 
     def hoverEnterEvent(self, event):
-        self.setPen(QPen(QColor(255, 0, 0), 2))
+        # Determinar si este es el más pequeño que contiene el punto
+        cursor_pos = event.scenePos()
+        smallest = min(
+            (box for box in DetectionBox.all_boxes if box.contains(cursor_pos)),
+            key=lambda b: b.rect().width() * b.rect().height(),
+            default=None
+        )
+        if smallest != self:
+            return
+
+        for box in DetectionBox.all_boxes:
+            box.setBrush(QBrush(Qt.GlobalColor.transparent))
+            box.setPen(QPen(QColor(255, 224, 178), 1))
+        self.setPen(self.hover_pen)
         self.text.setVisible(True)
         super().hoverEnterEvent(event)
 
     def hoverLeaveEvent(self, event):
-        self.setPen(QPen(Qt.PenStyle.NoPen))
+        for box in DetectionBox.all_boxes:
+            box.setBrush(QBrush(QColor(255, 224, 178, 50)))
+            box.setPen(box.default_pen)
         self.text.setVisible(False)
         super().hoverLeaveEvent(event)
 
@@ -121,43 +154,46 @@ class OverlayGraphicsView(QGraphicsView):
         super().__init__()
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        self.setStyleSheet("background: transparent;")
+        self.viewport().setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.viewport().setStyleSheet("background: transparent;")
+        self.setStyleSheet("QGraphicsView { background: transparent; } QPushButton { background-color: transparent; font-size: 16px; border: none; }")
+
         self.setFrameShape(QFrame.Shape.NoFrame)
         self.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setMouseTracking(True)
         self.setRenderHint(QPainter.RenderHint.Antialiasing)
-        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.setViewportUpdateMode(QGraphicsView.ViewportUpdateMode.FullViewportUpdate)
-        self.setScene(QGraphicsScene(self))
+
+        scene = QGraphicsScene(self)
+        self.setScene(scene)
         self.setSceneRect(QRectF(QApplication.primaryScreen().geometry()))
         self.showFullScreen()
+
+        border_pen = QPen(QColor(255, 0, 0), 3)
+        border_rect = QGraphicsRectItem(self.sceneRect())
+        border_rect.setPen(border_pen)
+        border_rect.setBrush(Qt.GlobalColor.transparent)
+        border_rect.setZValue(200)
+        scene.addItem(border_rect)
+
+        self.pause_button = QPushButton("⏸️ Pausar")
+        self.pause_button.setFixedSize(140, 40)
+        self.pause_button.clicked.connect(self.toggle_detection)
+        scene.addWidget(self.pause_button).setZValue(100)
+        self.pause_button.move(30, 30)
+
+        self.close_button = QPushButton("❌ Cerrar")
+        self.close_button.setFixedSize(140, 40)
+        self.close_button.clicked.connect(QApplication.quit)
+        scene.addWidget(self.close_button).setZValue(100)
+        self.close_button.move(180, 30)
 
         self.boxes = []
         self.running = True
         self.load_model()
-        self.create_buttons()
         self.start_timer()
-
-    def create_buttons(self):
-        pause_button = QPushButton("⏸️ Pausar")
-        pause_button.setStyleSheet("font-size: 16px; background-color: white; border: none;")
-        pause_button.setFixedSize(140, 40)
-        pause_button.clicked.connect(self.toggle_detection)
-        proxy_pause = self.scene().addWidget(pause_button)
-        proxy_pause.setZValue(10)
-        proxy_pause.setPos(30, 30)
-
-        close_button = QPushButton("❌ Cerrar")
-        close_button.setStyleSheet("font-size: 16px; background-color: white; border: none;")
-        close_button.setFixedSize(140, 40)
-        close_button.clicked.connect(QApplication.quit)
-        proxy_close = self.scene().addWidget(close_button)
-        proxy_close.setZValue(10)
-        proxy_close.setPos(180, 30)
-
-        self.pause_button = pause_button
 
     def toggle_detection(self):
         self.running = not self.running
@@ -189,6 +225,7 @@ class OverlayGraphicsView(QGraphicsView):
         for box in self.boxes:
             self.scene().removeItem(box)
         self.boxes.clear()
+        DetectionBox.all_boxes.clear()
 
         for priority, ((x1, y1, x2, y2), label, conf) in enumerate(detections[::-1]):
             box = DetectionBox((x1, y1, x2 - x1, y2 - y1), label, conf)
