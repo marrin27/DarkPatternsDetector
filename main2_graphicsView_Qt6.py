@@ -47,16 +47,9 @@ class InferenceWorker(QObject):
         # Convertir a escala de grises
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
 
-        # Mejorar contraste y reducir ruido
-        enhanced = cv2.bilateralFilter(gray, d=9, sigmaColor=75, sigmaSpace=75)
-
-        # Aplicar umbral adaptativo
-        thresh = cv2.adaptiveThreshold(enhanced, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
-                                       cv2.THRESH_BINARY, 11, 2)
-
         # Ejecutar OCR sobre imagen mejorada
         custom_oem_psm = r'--oem 3 --psm 6'
-        ocr_data = pytesseract.image_to_data(enhanced, output_type=pytesseract.Output.DICT, config=custom_oem_psm)
+        ocr_data = pytesseract.image_to_data(gray, output_type=pytesseract.Output.DICT, config=custom_oem_psm)
 
 
         ocr_regions = [((l, t, l+w, t+h), txt.strip())
@@ -199,6 +192,16 @@ class OverlayGraphicsView(QGraphicsView):
         self.running = not self.running
         self.worker.running = self.running
         self.pause_button.setText("▶️ Reanudar" if not self.running else "⏸️ Pausar")
+
+        if not self.running:
+            self.clear_overlay()
+
+    def clear_overlay(self):
+        for box in self.boxes:
+            self.scene().removeItem(box)
+        self.boxes.clear()
+        DetectionBox.all_boxes.clear()
+
 
     def load_model(self):
         self.model = MultimodalFasterRCNN_EfficientB0(num_classes=13).to(DEVICE)
