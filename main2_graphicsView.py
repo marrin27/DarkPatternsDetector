@@ -10,7 +10,7 @@ from PyQt6.QtCore import Qt, QRectF, QTimer, QThread, QObject, pyqtSignal, pyqtS
 from torchvision.transforms import Compose, Resize, ToTensor
 from torchvision.transforms.functional import to_tensor
 from PIL import Image
-from train_multimodal_detector_alt import MultimodalFasterRCNN_EfficientB0
+from multimodal_heads import MultimodalFasterRCNN_EfficientB0
 
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 LABELS = {

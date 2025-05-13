@@ -3,8 +3,8 @@ from torch.utils.data import DataLoader
 from tqdm import tqdm
 import numpy as np
 from sklearn.metrics import classification_report, confusion_matrix
-from multimodal_dataset import DarkPatternMultimodalDataset
-from multimodal_detector import MultimodalFasterRCNN
+from multimodal_datasets import DarkPatternMultimodalDataset
+from multimodal_heads import MultimodalFasterRCNN
 
 # === CONFIG ===
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")

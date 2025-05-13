@@ -10,7 +10,7 @@ from torchvision import transforms
 from torchvision.models import efficientnet_b0, EfficientNet_B0_Weights
 from transformers import BertTokenizer
 from PIL import Image
-from multimodal_detector import MultimodalHead
+from multimodal_heads import MultimodalHead
 
 # === CONFIGURACION ===
 # Selección automática de dispositivo (GPU si está disponible)
