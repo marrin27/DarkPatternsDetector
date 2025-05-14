@@ -93,3 +93,11 @@ MEJOR FILTRO
         # Ejecutar OCR sobre imagen mejorada
         custom_oem_psm = r'--oem 3 --psm 6'
         ocr_data = pytesseract.image_to_data(enhanced, output_type=pytesseract.Output.DICT, config=custom_oem_psm)
+
+---------------------------------------------------------------------------------------------------------------------------------
+
+COSAS A IMPLEMENTAR
+
+-iNCLUIR UN AVISO DE QUE ESTA PENSANDO, PARA CUANDO ESTE DETECTANDO LOS RECUADROS
+-GENERAR UN INFORME 
+-CONSIDERAR UNA EXTENSIÓN DE GOOGLE O CHROME

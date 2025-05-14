@@ -262,7 +262,7 @@ class OverlayGraphicsView(QGraphicsView):
         """
         self.timer = QTimer()
         self.timer.timeout.connect(self.safe_start_thread)
-        self.timer.setInterval(2000)
+        self.timer.setInterval(1000)
         self.timer.start()
 
     def safe_start_thread(self):
