@@ -14,12 +14,6 @@ NADA: 'trick wording'
 
 -----------------------------------------------------------------------------------------------------------------------
 
-Te voy a pasar imágenes y debes de clasificarlas según las etiquetas proporcionadas en formato yolo que se muestran aquí.
-
-train: ../train/images
-val: ../valid/images
-test: ../test/images
-
 nc: 14
 names: [
   '0 Pop-ups intrusivos (Interrupting Popups)',
@@ -37,14 +31,7 @@ names: [
   '12 Otro (Other)',
   '13 No es un patrón oscuro (Not a Dark Pattern)',
 ]  
-roboflow:
-  workspace: syd-help
-  project: dark-pattern-_visual-detection
-  version: 3
-  license: CC BY 4.0
-  url: https://universe.roboflow.com/syd-help/dark-pattern-_visual-detection/dataset/3
 
-Si ves un ejemplo claro que no sea un dark pattern me lo debes de clasificar con la etiqueta de "Not a Dark Pattern" y la etiqueta "Other" si no es una de las otras etiquetas. Quiero que me los pases en formato yolo y para ver si lo has entendido quiero queme hagas un ejemplo.
 
 
 -----------------------------------------------------------------------------------------------------------------------------------------
