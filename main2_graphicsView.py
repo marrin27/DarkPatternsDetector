@@ -6,10 +6,11 @@ import mss
 import pytesseract
 from PyQt6.QtWidgets import (
     QApplication, QGraphicsView, QGraphicsScene, QGraphicsRectItem,
-    QGraphicsSimpleTextItem, QPushButton, QFrame, QLabel, QWidget, QGraphicsProxyWidget
+    QGraphicsSimpleTextItem, QPushButton, QFrame, QLabel, QWidget,
+    QGraphicsProxyWidget,QGraphicsPolygonItem
 )
-from PyQt6.QtGui import QBrush, QPen, QColor, QPainter, QPolygon
-from PyQt6.QtCore import Qt, QRectF, QTimer, QThread, QObject, pyqtSignal, pyqtSlot, QPoint
+from PyQt6.QtGui import QBrush, QPen, QColor, QPainter, QPolygonF
+from PyQt6.QtCore import Qt, QRectF, QTimer, QThread, QObject, pyqtSignal, pyqtSlot, QPointF, QPoint
 from torchvision.transforms import Compose, Resize, ToTensor
 from torchvision.transforms.functional import to_tensor
 from PIL import Image
@@ -23,6 +24,7 @@ LABELS = {
     12: "Other"
 }
 CONFIDENCE_THRESHOLD = 0.5
+
 
 class InferenceWorker(QObject):
     result_ready = pyqtSignal(list)
@@ -46,10 +48,9 @@ class InferenceWorker(QObject):
             image_tensor = to_tensor(pil_img).to(DEVICE)
 
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        custom_oem_psm = r'--oem 3 --psm 6'
-        ocr_data = pytesseract.image_to_data(gray, output_type=pytesseract.Output.DICT, config=custom_oem_psm)
+        ocr_data = pytesseract.image_to_data(gray, output_type=pytesseract.Output.DICT, config='--oem 3 --psm 6')
 
-        ocr_regions = [((l, t, l+w, t+h), txt.strip())
+        ocr_regions = [((l, t, l + w, t + h), txt.strip())
                        for l, t, w, h, txt in zip(ocr_data["left"], ocr_data["top"],
                                                  ocr_data["width"], ocr_data["height"],
                                                  ocr_data["text"])
@@ -74,7 +75,7 @@ class InferenceWorker(QObject):
             valid_boxes.append((x1, y1, x2, y2))
 
         if not crops:
-            self.result_ready.emit([])
+            self.result_ready.emit(["no_regions"])
             return
 
         outputs = self.model.mm_infer(crops, texts)
@@ -89,6 +90,7 @@ class InferenceWorker(QObject):
             detections.append((box, label_name, score.item()))
         self.result_ready.emit(detections)
 
+
 class DetectionBox(QGraphicsRectItem):
     all_boxes = []
 
@@ -102,14 +104,11 @@ class DetectionBox(QGraphicsRectItem):
         self.setPen(self.default_pen)
         self.label = label
         self.confidence = confidence
-        self.rect_data = rect
         self.text = QGraphicsSimpleTextItem(f"{label} ({confidence:.2f})", self)
         self.text.setBrush(QBrush(Qt.GlobalColor.black))
         self.text.setZValue(2)
         self.text.setPos(rect[0] + 5, rect[1] - 20)
         self.text.setVisible(False)
-        self.text.setAcceptHoverEvents(False)
-        self.text.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
         DetectionBox.all_boxes.append(self)
 
     def hoverEnterEvent(self, event):
@@ -135,58 +134,42 @@ class DetectionBox(QGraphicsRectItem):
         self.text.setVisible(False)
         super().hoverLeaveEvent(event)
 
-class TrapezoidMenu(QWidget):
-    def __init__(self, parent):
-        super().__init__(parent)
-        self.setFixedSize(500, 50)
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+class DraggableMenu(QWidget):
+    def __init__(self, width, height, parent_view):
+        super().__init__()
+        self.setFixedSize(width, height)
+        self.parent_view = parent_view
+        self.dragging = False
+        self.offset = QPoint()
 
-        self.prompt = QLabel("127.0.0.1", self)
-        self.prompt.setStyleSheet("color: white; font-size: 14pt; font-weight: bold;")
-        self.prompt.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.prompt.setGeometry(150, 10, 200, 30)
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.dragging = True
+            self.offset = event.globalPosition().toPoint() - self.parent_view.menu_proxy.pos().toPoint()
 
-        self.close_button = QPushButton("❌", self)
-        self.close_button.setGeometry(460, 10, 30, 30)
-        self.close_button.setStyleSheet("background-color: transparent; color: white;")
-        self.close_button.setToolTip("Cerrar")
-        self.close_button.clicked.connect(QApplication.quit)
+    def mouseMoveEvent(self, event):
+        if self.dragging:
+            new_x = (event.globalPosition().toPoint() - self.offset).x()
+            new_x = max(0, min(new_x, QApplication.primaryScreen().geometry().width() - self.width()))
+            self.parent_view.menu_proxy.setPos(new_x, 0)
+            self.parent_view.menu_polygon.setPos(new_x, 0)
+            self.parent_view.show_button.setGeometry(new_x + 270, 0, 40, 30)
 
-        self.pause_button = QPushButton("▶️", self)
-        self.pause_button.setGeometry(10, 10, 30, 30)
-        self.pause_button.setStyleSheet("background-color: transparent; color: white;")
-        self.pause_button.setToolTip("Pausar/Reanudar")
+    def mouseReleaseEvent(self, event):
+        self.dragging = False
 
-        self.toggle_button = QPushButton("🔽", self)
-        self.toggle_button.setGeometry(420, 10, 30, 30)
-        self.toggle_button.setStyleSheet("background-color: transparent; color: white;")
-        self.toggle_button.setToolTip("Ocultar menú")
-        self.toggle_button.clicked.connect(self.toggle_visibility)
-
-    def paintEvent(self, event):
-        painter = QPainter(self)
-        polygon = QPolygon([
-            QPoint(10, 0), QPoint(self.width() - 10, 0),
-            QPoint(self.width(), self.height()), QPoint(0, self.height())
-        ])
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setBrush(QColor(42, 110, 187))
-        painter.setPen(QColor(0, 0, 0))
-        painter.drawPolygon(polygon)
-
-    def toggle_visibility(self):
-        self.setVisible(not self.isVisible())
+# InferenceWorker y DetectionBox ya definidos arriba...
 
 class OverlayGraphicsView(QGraphicsView):
     def __init__(self):
         super().__init__()
+        self.setInteractive(True)
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.viewport().setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setStyleSheet("QGraphicsView { background: transparent; }")
         self.setFrameShape(QFrame.Shape.NoFrame)
         self.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
-        self.setMouseTracking(True)
         self.setRenderHint(QPainter.RenderHint.Antialiasing)
         self.setViewportUpdateMode(QGraphicsView.ViewportUpdateMode.FullViewportUpdate)
 
@@ -195,6 +178,15 @@ class OverlayGraphicsView(QGraphicsView):
         self.setSceneRect(QRectF(QApplication.primaryScreen().geometry()))
         self.showFullScreen()
 
+        self.init_border()
+        self.init_menu()
+
+        self.boxes = []
+        self.running = True
+        self.load_model()
+        self.start_timer()
+
+    def init_border(self):
         border_pen = QPen(QColor(255, 0, 0), 3)
         border_rect = QGraphicsRectItem(self.sceneRect())
         border_rect.setPen(border_pen)
@@ -202,19 +194,107 @@ class OverlayGraphicsView(QGraphicsView):
         border_rect.setZValue(200)
         self.scene.addItem(border_rect)
 
-        self.init_menu()
-        self.boxes = []
-        self.running = True
-        self.load_model()
-        self.start_timer()
-
+    # Dentro de init_menu (reemplaza la definición completa)
     def init_menu(self):
-        self.menu_widget = TrapezoidMenu(self)
+        width = 420
+        height = 40
+        screen_width = QApplication.primaryScreen().geometry().width()
+        x_center = (screen_width - width) // 2
+
+        # === Polígono visual del menú (trapezoidal) ===
+        self.menu_polygon = QGraphicsPolygonItem()
+        polygon = QPolygonF([
+            QPointF(0, 0), QPointF(width, 0),
+            QPointF(width - 20, height), QPointF(20, height)
+        ])
+        self.menu_polygon.setPolygon(polygon)
+        self.menu_polygon.setBrush(QBrush(QColor(34, 113, 179, 180)))
+        self.menu_polygon.setZValue(999)
+        self.menu_polygon.setAcceptHoverEvents(True)
+        self.menu_polygon.setToolTip("Haz clic para mostrar el menú")
+        self.menu_polygon.mousePressEvent = lambda event: self.show_menu()
+        self.scene.addItem(self.menu_polygon)
+        self.menu_polygon.setPos(x_center, 0)
+
+        # === Menú como QWidget transparente ===
+        self.menu_widget = DraggableMenu(width, height, self)
+        self.menu_widget.setStyleSheet("background-color: transparent;")
+
+        button_style = """
+            QPushButton {
+                background-color: transparent;
+                color: white;
+                border: none;
+                font-size: 16pt;
+                font-weight: bold;
+            }
+        """
+
+        # === Botón Ocultar (⬆) ===
+        self.toggle_button = QPushButton("⬆", self.menu_widget)
+        self.toggle_button.setToolTip("Ocultar menú")
+        self.toggle_button.setGeometry(270, 5, 40, 30)
+        self.toggle_button.setStyleSheet(button_style)
+        self.toggle_button.clicked.connect(self.hide_menu)
+
+        # === Botón Pausar (⏯) ===
+        self.pause_button = QPushButton("⏯", self.menu_widget)
+        self.pause_button.setToolTip("Pausar/Reanudar la detección")
+        self.pause_button.setGeometry(320, 5, 40, 30)
+        self.pause_button.setStyleSheet(button_style)
+        self.pause_button.clicked.connect(self.toggle_detection)
+
+        # === Botón Cerrar (✖) ===
+        self.close_button = QPushButton("✖", self.menu_widget)
+        self.close_button.setToolTip("Cerrar")
+        self.close_button.setGeometry(370, 5, 40, 30)
+        self.close_button.setStyleSheet(button_style)
+        self.close_button.clicked.connect(QApplication.quit)
+
+        # === Estado del modelo ===
+        self.status_label = QLabel("🧠 Pensando...", self.menu_widget)
+        self.status_label.setStyleSheet("color: white; font-size: 13pt; font-weight: bold; background-color: transparent; border: none;")
+        self.status_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.status_label.setGeometry(10, 5, 250, 30)
+
+        # === Proxy del menú ===
         self.menu_proxy = QGraphicsProxyWidget()
         self.menu_proxy.setWidget(self.menu_widget)
-        self.menu_proxy.setPos((self.width() - 500) // 2, 0)
         self.menu_proxy.setZValue(1000)
+        self.menu_proxy.setPos(x_center, 0)
         self.scene.addItem(self.menu_proxy)
+
+
+    # Reemplaza el método hide_menu
+    def hide_menu(self):
+        self.menu_proxy.widget().hide()
+        self.menu_polygon.setPos(self.menu_polygon.pos().x(), -23)  # sobresale ligeramente
+        self.menu_polygon.setOpacity(0.4)
+        self.menu_polygon.setToolTip("Haz clic para volver a mostrar el menú")
+
+
+    # Reemplaza el método show_menu
+    def show_menu(self):
+        self.menu_proxy.widget().show()
+        self.menu_polygon.setPos(self.menu_proxy.pos())
+        self.menu_polygon.setOpacity(1.0)
+        self.menu_polygon.setToolTip("")
+
+    def update_status(self, text):
+        self.status_label.setText(text)
+
+    def toggle_detection(self):
+        self.running = not self.running
+        self.worker.running = self.running
+        self.update_status("🛑 Pausado" if not self.running else "🧠 Pensando...")
+        if not self.running:
+            self.clear_overlay()
+
+    def clear_overlay(self):
+        for box in self.boxes:
+            self.scene.removeItem(box)
+        self.boxes.clear()
+        DetectionBox.all_boxes.clear()
 
     def load_model(self):
         self.model = MultimodalFasterRCNN_EfficientB0(num_classes=13).to(DEVICE)
@@ -234,9 +314,14 @@ class OverlayGraphicsView(QGraphicsView):
 
     def safe_start_thread(self):
         if self.running and not self.thread.isRunning():
+            self.update_status("🧠 Pensando...")
             self.thread.start()
 
     def on_detections_ready(self, detections):
+        if detections == ["no_regions"]:
+            self.update_status("🚫 No se encontraron regiones")
+            return
+
         for box in self.boxes:
             self.scene.removeItem(box)
         self.boxes.clear()
@@ -248,6 +333,7 @@ class OverlayGraphicsView(QGraphicsView):
             self.scene.addItem(box)
             self.boxes.append(box)
 
+        self.update_status("✅ Detección realizada")
         self.thread.quit()
 
 if __name__ == "__main__":
