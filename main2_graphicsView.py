@@ -7,7 +7,7 @@ import pytesseract
 from PyQt6.QtWidgets import (
     QApplication, QGraphicsView, QGraphicsScene, QGraphicsRectItem,
     QGraphicsSimpleTextItem, QPushButton, QFrame, QLabel, QWidget,
-    QGraphicsProxyWidget,QGraphicsPolygonItem
+    QGraphicsProxyWidget,QGraphicsPolygonItem,QToolTip
 )
 from PyQt6.QtGui import QBrush, QPen, QColor, QPainter, QPolygonF
 from PyQt6.QtCore import Qt, QRectF, QTimer, QThread, QObject, pyqtSignal, pyqtSlot, QPointF, QPoint
@@ -211,7 +211,6 @@ class OverlayGraphicsView(QGraphicsView):
         self.menu_polygon.setBrush(QBrush(QColor(34, 113, 179, 180)))
         self.menu_polygon.setZValue(999)
         self.menu_polygon.setAcceptHoverEvents(True)
-        self.menu_polygon.setToolTip("Haz clic para mostrar el menú")
         self.menu_polygon.mousePressEvent = lambda event: self.show_menu()
         self.scene.addItem(self.menu_polygon)
         self.menu_polygon.setPos(x_center, 0)
@@ -228,6 +227,11 @@ class OverlayGraphicsView(QGraphicsView):
                 font-size: 16pt;
                 font-weight: bold;
             }
+            QToolTip {
+                color: white;
+                border: none;
+                font-size: 12pt;
+                }
         """
 
         # === Botón Ocultar (⬆) ===
