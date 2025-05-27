@@ -150,12 +150,10 @@ class MultimodalRegionDataset(Dataset):
 
 class DarkPatternRegionDataset(torch.utils.data.Dataset):
     """
-    Dataset para manejar imágenes y anotaciones en formato COCO-like.
+    Dataset para manejar imágenes y anotaciones en formato COCO-like,
+    usando resolución original (sin redimensionar).
     """
     def __init__(self, json_path, image_root):
-        """
-        Inicializa el dataset con las rutas de las imágenes y el archivo JSON de anotaciones.
-        """
         with open(json_path, "r", encoding="utf-8") as f:
             data = json.load(f)
 
@@ -166,25 +164,18 @@ class DarkPatternRegionDataset(torch.utils.data.Dataset):
         self.grouped_annotations = {}
         for ann in data["annotations"]:
             image_id = ann["image_id"]
-            if image_id not in self.grouped_annotations:
-                self.grouped_annotations[image_id] = []
-            self.grouped_annotations[image_id].append(ann)
+            self.grouped_annotations.setdefault(image_id, []).append(ann)
 
         self.image_ids = list(self.grouped_annotations.keys())
 
     def __len__(self):
-        """
-        Devuelve el número de imágenes en el dataset.
-        """
         return len(self.image_ids)
 
     def __getitem__(self, idx):
-        """
-        Devuelve una imagen y sus anotaciones correspondientes.
-        """
         image_id = self.image_ids[idx]
         image_name = self.image_id_to_filename[image_id]
         image_path = os.path.join(self.image_root, image_name)
+
         image = Image.open(image_path).convert("RGB")
         image_tensor = transforms.ToTensor()(image)
 
@@ -202,4 +193,5 @@ class DarkPatternRegionDataset(torch.utils.data.Dataset):
             "labels": torch.stack(labels),
             "texts": texts
         }
+
         return image_tensor, target

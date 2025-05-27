@@ -18,13 +18,21 @@ from multimodal_heads import MultimodalFasterRCNN_EfficientB0
 
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 LABELS = {
-    0: "Pop-up", 1: "Confusing", 2: "Color Trick", 3: "Prechecked",
-    4: "Fake Urgency", 5: "Sneaky", 6: "Hard Exit", 7: "Fake Popularity",
-    8: "Confirmshaming", 9: "Forced Action", 10: "Attention", 11: "Hidden Info",
-    12: "Other"
+    0: "Intrusive Element",
+    1: "Trick wording",
+    2: "Visual Manipulation",
+    3: "Preselection",
+    4: "Fake urgency",
+    5: "Hard to close/cancel",
+    6: "Fake social proof",
+    7: "Confirmshaming",
+    8: "Forced action",
+    9: "Forced continuity",
+    10: "Hidden information",
+    11: "Other"
 }
-CONFIDENCE_THRESHOLD = 0.5
 
+CONFIDENCE_THRESHOLD = 0.5
 
 class InferenceWorker(QObject):
     result_ready = pyqtSignal(list)

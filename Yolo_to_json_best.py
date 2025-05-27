@@ -5,25 +5,38 @@ import json
 import numpy as np
 
 # --- Configuración del dataset ---
-images_dir = r"datasets\\fotos_entrenamiento\\train\\images"
-labels_dir = r"datasets\\fotos_entrenamiento\\train\\labels"
-output_json_dir = r"datasets\\fotos_entrenamiento\\train\\json_annotations"
+images_dir = r"datasets\\fotos_entrenamiento\\nuevos"
+labels_dir = r"datasets\\fotos_entrenamiento\\nuevos\\labels"
+output_json_dir = r"datasets\\fotos_entrenamiento\\nuevos\\json_nuevo_annotations"
 
 custom_config = r'--oem 3 --psm 6 --dpi 600'
 
 os.makedirs(output_json_dir, exist_ok=True)
-debug_images_dir = os.path.join(output_json_dir, "debug_images")
-os.makedirs(debug_images_dir, exist_ok=True)
+
 
 pytesseract.pytesseract.tesseract_cmd = r"C:\\Program Files\\Tesseract-OCR\\tesseract.exe"
 
 def bbox_to_pixel_coords(bbox, img_w, img_h, padding=5):
+    """
+    Convierte una caja en formato YOLO [x_center, y_center, w, h] a coordenadas absolutas con padding.
+    """
     x_center, y_center, w, h = bbox
     x1 = max(0, int((x_center - w / 2) * img_w))
     y1 = max(0, int((y_center - h / 2) * img_h))
     x2 = min(img_w, int((x_center + w / 2) * img_w))
     y2 = min(img_h, int((y_center + h / 2) * img_h))
     return (x1, y1, x2, y2)
+
+# --- Conversión automática de PNG a JPG ---
+for file in os.listdir(images_dir):
+    if file.lower().endswith(".png"):
+        png_path = os.path.join(images_dir, file)
+        jpg_path = os.path.join(images_dir, file.replace(".png", ".jpg"))
+        img = cv2.imread(png_path)
+        if img is not None:
+            cv2.imwrite(jpg_path, img)
+            os.remove(png_path)
+            print(f"🔄 Convertido: {file} → {os.path.basename(jpg_path)}")
 
 # --- Proceso principal ---
 for label_file in os.listdir(labels_dir):
@@ -60,12 +73,9 @@ for label_file in os.listdir(labels_dir):
             scale_factor = 6.25
             cropped = cv2.resize(cropped, (int(w_crop * scale_factor), int(h_crop * scale_factor)))
 
-            # ✅ Convertir a escala de grises (8bpp)
+            # Convertir a escala de grises (8bpp)
             gray = cv2.cvtColor(cropped, cv2.COLOR_BGR2GRAY)
 
-            # Guardar imagen para depuración
-            debug_image_path = os.path.join(debug_images_dir, f"{label_file.replace('.txt', '')}_{cls}_sharpened.jpg")
-            cv2.imwrite(debug_image_path, gray)
 
             # OCR
             detected_text = pytesseract.image_to_string(gray, lang='eng', config=custom_config).strip()
@@ -81,4 +91,3 @@ for label_file in os.listdir(labels_dir):
         json.dump({"annotations": annotations}, out_file, ensure_ascii=False, indent=2)
 
     print(f"✅ Procesado: {label_file} → {output_json_path}")
-  

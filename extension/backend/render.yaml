@@ -1,0 +1,9 @@
+services:
+  - type: web
+    name: detector-darkpatterns
+    env: python
+    buildCommand: |
+      pip install -r requirements.txt
+      python download_model.py
+    startCommand: uvicorn main:app --host 0.0.0.0 --port 10000
+    plan: free

@@ -53,58 +53,6 @@ class EfficientNetBackbone(nn.Module):
     def forward(self, x):
         return {"0": self.features(x)}
 
-class MultimodalFasterRCNN_EfficientB0(nn.Module):
-    """
-    Modelo multimodal que combina Faster R-CNN con EfficientNet y BERT.
-    """
-    def __init__(self, num_classes):
-        """
-        Inicializa el modelo con un detector Faster R-CNN, un codificador visual y un codificador de texto.
-        """
-        super().__init__()
-
-        self.backbone = EfficientNetBackbone()
-        self.detector = torchvision.models.detection.FasterRCNN(
-            backbone=self.backbone,
-            num_classes=num_classes,
-            rpn_anchor_generator=AnchorGenerator(
-                sizes=((32, 64, 128, 256, 512),),
-                aspect_ratios=((0.5, 1.0, 2.0),)
-            ),
-            box_roi_pool=MultiScaleRoIAlign(
-                featmap_names=["0"], output_size=7, sampling_ratio=2
-            )
-        )
-
-        self.mm_head = MultimodalHead(visual_dim=1024, text_dim=768, num_classes=num_classes)
-
-    def forward(self, images, targets=None, ocr_texts_per_image=None):
-        """
-        Realiza el paso hacia adelante para entrenamiento o inferencia.
-        """
-        if self.training and targets is not None:
-            loss_dict = self.detector(images, targets)
-
-        images_list, _ = self.detector.transform(images)
-        features = self.detector.backbone(images_list.tensors)
-
-        logits_all = []
-        for i, img in enumerate(images):
-            boxes = targets[i]["boxes"]
-            image_shape = img.shape[-2:]
-            pooled = self.detector.roi_heads.box_roi_pool(features, [boxes], [image_shape])
-            roi_feats = self.detector.roi_heads.box_head(pooled)
-            texts = ocr_texts_per_image[i]
-            logits = self.mm_head(roi_feats, texts)
-            logits_all.append(logits)
-
-        mm_logits = torch.cat(logits_all, dim=0)
-
-        if self.training and targets is not None:
-            return loss_dict, mm_logits
-        else:
-            proposals, _ = self.detector.rpn(images_list, features, targets)
-            return proposals, mm_logits
 
 
 class MultimodalDarkPatternDetector(nn.Module):
@@ -198,6 +146,7 @@ class MultimodalROIHead(nn.Module):
         fused = torch.cat([visual_out, text_out], dim=1)
         fused = self.fusion_fc(fused)
         return fused
+    
 class MultimodalFasterRCNN_EfficientB0(nn.Module):
     """
     Modelo multimodal que combina Faster R-CNN con EfficientNet y BERT.

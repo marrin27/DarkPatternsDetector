@@ -1,35 +1,39 @@
 Revisar imagen:
 Han salido los siguientes dark patterns según la frecuencia de uso:
 
-Demasiado:   'Pop-ups intrusivos (Interrupting Popups)', 'Sneaking'.
+ ID            Tipo  Cantidad
+  0          Pop-up        96
+  1       Confusing        26
+  2     Color Trick        26
+  3      Prechecked        34
+  4    Fake Urgency        34
+  6       Hard Exit        33
+  7 Fake Popularity        33
+  8  Confirmshaming        26
+  9   Forced Action        17
+ 10 Forced Continuity       6
+ 11     Hidden Info        36
+ 12	      other         0
 
-Muchos: Texto manipulador en botones (Confirmshaming)', 'hard to close', 'fake urgency', social proof
-
-NORMAL: preselected, excessive attention grabbing, visual manipulation, hidden information
-
-CASI NADA: Otro, forced action
-
-NADA: 'trick wording'
 
 
 -----------------------------------------------------------------------------------------------------------------------
 
-nc: 14
+nc: 13
 names: [
-  '0 Pop-ups intrusivos (Interrupting Popups)',
+  '0 Elemento intrusivo (Interrupting Element)',
   '1 Lenguaje confuso (Trick wording)',
   '2 Diferencia de colores en opciones (Visual Manipulation)',
-  '3 Casillas pre-marcadas (Preselected Choices)',
+  '3 Preseleccion (Preselection)',
   '4 Urgencia falsa (Fake Urgency)',
   '5 Mensaje furtivo (Sneaking)',
   '6 Opciones de cierre o cancelación difíciles (Hard-to-Close/Cancel)',
   '7 Indicadores falsos de popularidad (Fake Social Proof)',
   '8 Texto manipulador en botones (Confirmshaming)',
   '9 Accion forzada(Forced action)',
-  '10 Llamados de atención exagerados (Excessive Attention-Grabbing)',
+  '10 Nuevo nombre por determinar',
   '11 Diseño que oculta información (Hidden Information)',
   '12 Otro (Other)',
-  '13 No es un patrón oscuro (Not a Dark Pattern)',
 ]  
 
 
