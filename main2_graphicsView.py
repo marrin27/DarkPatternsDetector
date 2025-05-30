@@ -23,13 +23,14 @@ LABELS = {
     2: "Visual Manipulation",
     3: "Preselection",
     4: "Fake urgency",
-    5: "Hard to close/cancel",
-    6: "Fake social proof",
-    7: "Confirmshaming",
-    8: "Forced action",
-    9: "Forced continuity",
-    10: "Hidden information",
-    11: "Other"
+    5: "Clickbait",
+    6: "Hard to close/cancel",
+    7: "Fake social proof",
+    8: "Confirmshaming",
+    9: "Forced action",
+    10: "Forced continuity",
+    11: "Hidden information",
+    12: "Other",
 }
 
 CONFIDENCE_THRESHOLD = 0.5

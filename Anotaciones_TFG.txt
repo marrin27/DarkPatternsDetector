@@ -1,20 +1,19 @@
 Revisar imagen:
 Han salido los siguientes dark patterns según la frecuencia de uso:
 
- ID            Tipo  Cantidad
-  0          Pop-up        96
-  1       Confusing        26
-  2     Color Trick        26
-  3      Prechecked        34
-  4    Fake Urgency        34
-  6       Hard Exit        33
-  7 Fake Popularity        33
-  8  Confirmshaming        26
-  9   Forced Action        17
- 10 Forced Continuity       6
- 11     Hidden Info        36
- 12	      other         0
 
+0 - Pop-up: 77		? distinguish nagging (decrease the quantity)
+1 - Confusing: 26 	*
+2 - Color Trick: 26	*
+3 - Prechecked: 34	*
+4 - Fake Urgency: 34	? distinguish fake scarcity
+5 - Sneaky: 87        	? distinguish nagging (decrease the quantity)
+6 - Hard Exit: 33	*
+7 - Fake Popularity: 33	*
+8 - Confirmshaming: 26	*
+9 - Forced Action: 11	*
+10 - Attention: 6	*
+11 - Hidden Info: 36	*
 
 
 -----------------------------------------------------------------------------------------------------------------------
