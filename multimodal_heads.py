@@ -8,6 +8,8 @@ from torchvision.models.detection.rpn import AnchorGenerator
 from torchvision.ops import MultiScaleRoIAlign
 from transformers import BertModel, BertTokenizer
 from torchvision.models import efficientnet_b0
+import torch.nn.functional as F
+
 
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
@@ -97,9 +99,6 @@ class MultimodalDarkPatternDetector(nn.Module):
 
         return logits
 
-import torch
-import torch.nn as nn
-import torch.nn.functional as F
 
 class MultimodalROIHead(nn.Module):
     def __init__(self, visual_dim, text_model, num_classes):

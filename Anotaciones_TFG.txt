@@ -2,38 +2,23 @@ Revisar imagen:
 Han salido los siguientes dark patterns según la frecuencia de uso:
 
 
-0 - Pop-up: 77		? distinguish nagging (decrease the quantity)
-1 - Confusing: 26 	*
-2 - Color Trick: 26	*
-3 - Prechecked: 34	*
-4 - Fake Urgency: 34	? distinguish fake scarcity
-5 - Sneaky: 87        	? distinguish nagging (decrease the quantity)
-6 - Hard Exit: 33	*
-7 - Fake Popularity: 33	*
-8 - Confirmshaming: 26	*
-9 - Forced Action: 11	*
-10 - Attention: 6	*
-11 - Hidden Info: 36	*
-
-
+0 - Nagging: 			56		*
+1 - Trick wording: 		26 		*
+2 - Visual interference: 	26		*
+3 - Preselection: 		34		*
+4 - Fake Urgency: 		30		* 
+5 - Bait and switch: 		87        	*
+6 - Obstruction: 		15		++|
+7 - Fake social proof: 		35		*
+8 - Confirmshaming: 		26		*
+9 - Forced Action: 		25		*
+10 - Forced Continuity: 	6		+++|
+11 - Hidden Information: 	29		*
+12 - Hidden costs:  		7		+++|
+13 - disguised ads: 		0		!|
+14 - Comparison prevention: 	0		!|
 -----------------------------------------------------------------------------------------------------------------------
 
-nc: 13
-names: [
-  '0 Elemento intrusivo (Interrupting Element)',
-  '1 Lenguaje confuso (Trick wording)',
-  '2 Diferencia de colores en opciones (Visual Manipulation)',
-  '3 Preseleccion (Preselection)',
-  '4 Urgencia falsa (Fake Urgency)',
-  '5 Mensaje furtivo (Sneaking)',
-  '6 Opciones de cierre o cancelación difíciles (Hard-to-Close/Cancel)',
-  '7 Indicadores falsos de popularidad (Fake Social Proof)',
-  '8 Texto manipulador en botones (Confirmshaming)',
-  '9 Accion forzada(Forced action)',
-  '10 Nuevo nombre por determinar',
-  '11 Diseño que oculta información (Hidden Information)',
-  '12 Otro (Other)',
-]  
 
 
 
@@ -101,6 +86,8 @@ MEJOR FILTRO
 
 COSAS A IMPLEMENTAR
 
--iNCLUIR UN AVISO DE QUE ESTA PENSANDO, PARA CUANDO ESTE DETECTANDO LOS RECUADROS
 -GENERAR UN INFORME 
 -CONSIDERAR UNA EXTENSIÓN DE GOOGLE O CHROME (IMPOSIBLE DE MOMENTO)
+
+
+
