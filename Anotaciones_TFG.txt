@@ -2,21 +2,21 @@ Revisar imagen:
 Han salido los siguientes dark patterns según la frecuencia de uso:
 
 
-0 - Intrusive pop-ups: 		56		*
+0 - Intrusive pop-ups: 		57		*
 1 - Trick wording: 		26 		*
-2 - Visual interference: 	26		*
+2 - Visual interference: 	27		*
 3 - Preselection: 		34		*
-4 - Fake Urgency: 		30		* 
-5 - deceptive offer: 		87        	*
-6 - Obstruction: 		15		++|
-7 - Fake social proof: 		35		*
-8 - Confirmshaming: 		26		*
-9 - Forced Action: 		25		*
-10 - Forced Continuity: 	6		+++|
-11 - Hidden Information: 	29		*
-12 - Hidden costs:  		7		+++|
-13 - disguised ads: 		0		!|
-14 - Comparison prevention: 	0		!|
+4 - Fake Urgency: 		31		* 
+5 - deceptive offer: 		89        	*
+6 - Obstruction: 		21		++|
+7 - Fake social proof: 		38		*
+8 - Confirmshaming: 		27		*
+9 - Forced Action: 		26		*
+10 - Forced Continuity: 	20		+++|
+11 - Hidden Information: 	31		*
+12 - Hidden costs:  		27		+++|
+13 - disguised ads: 		23		!|
+14 - Comparison prevention: 	16		!|
 -----------------------------------------------------------------------------------------------------------------------
 
 

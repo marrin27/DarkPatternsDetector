@@ -92,7 +92,7 @@ for label_file in os.listdir(labels_dir):
                 "id": next_ann_id,
                 "image_id": image_id,
                 "category_id": int(cls),
-                "bbox": [x1, y1, abs_w, abs_h],
+                "bbox": [float(x1), float(y1), float(abs_w), float(abs_h)],
                 "iscrowd": 0,
                 "ocr_text": text
             })
