@@ -2,12 +2,12 @@ Revisar imagen:
 Han salido los siguientes dark patterns según la frecuencia de uso:
 
 
-0 - Nagging: 			56		*
+0 - Intrusive pop-ups: 		56		*
 1 - Trick wording: 		26 		*
 2 - Visual interference: 	26		*
 3 - Preselection: 		34		*
 4 - Fake Urgency: 		30		* 
-5 - Bait and switch: 		87        	*
+5 - deceptive offer: 		87        	*
 6 - Obstruction: 		15		++|
 7 - Fake social proof: 		35		*
 8 - Confirmshaming: 		26		*
