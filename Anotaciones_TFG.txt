@@ -17,6 +17,8 @@ Han salido los siguientes dark patterns según la frecuencia de uso:
 12 - Hidden costs:  		27		+++|
 13 - disguised ads: 		23		!|
 14 - Comparison prevention: 	16		!|
+
+TOTAL: 493 BBOXES
 -----------------------------------------------------------------------------------------------------------------------
 
 

@@ -9,7 +9,7 @@ from multimodal_heads import MultimodalFasterRCNN_EfficientB0
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 num_classes = 12
 batch_size = 1
-epochs = 5
+epochs = 8
 val_fraction = 0.2
 image_root = "datasets/fotos_entrenamiento/train_hechos/images"
 json_path = "train_darkpatterns_multimodal.json"
@@ -77,9 +77,6 @@ if __name__ == "__main__":
         # Calcular la pérdida promedio
         avg_loss = total_loss / len(train_loader)
         print(f"[Epoch {epoch+1}] Loss Promedio: {avg_loss:.4f}")
-        if avg_loss < 1:
-            print("[INFO] Early stopping por pérdida baja.")
-            break
 
     # Guardar el modelo entrenado
     print("[INFO] Guardando modelo...")

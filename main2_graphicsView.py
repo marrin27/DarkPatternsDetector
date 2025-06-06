@@ -18,20 +18,23 @@ from multimodal_heads import MultimodalFasterRCNN_EfficientB0
 
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 LABELS = {
-    0: "Intrusive Element",
+    0: "Intrusive pop-ups",
     1: "Trick wording",
-    2: "Visual Manipulation",
+    2: "Visual interference",
     3: "Preselection",
-    4: "Fake urgency",
-    5: "Clickbait",
-    6: "Hard to close/cancel",
+    4: "Fake Urgency",
+    5: "Deceptive offer",
+    6: "Obstruction",
     7: "Fake social proof",
     8: "Confirmshaming",
-    9: "Forced action",
-    10: "Forced continuity",
-    11: "Hidden information",
-    12: "Other",
+    9: "Forced Action",
+    10: "Forced Continuity",
+    11: "Hidden Information",
+    12: "Hidden costs",
+    13: "Disguised ads",
+    14: "Comparison prevention"
 }
+
 
 CONFIDENCE_THRESHOLD = 0.5
 
