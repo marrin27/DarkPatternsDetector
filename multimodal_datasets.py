@@ -181,12 +181,17 @@ class DarkPatternRegionDataset(torch.utils.data.Dataset):
 
         boxes, labels, texts = [], [], []
         for ann in self.grouped_annotations[image_id]:
-            x, y, w, h = ann["bbox"]
+            bbox = ann["bbox"]
+            if not isinstance(bbox, list) or len(bbox) != 4:
+                print(f"[WARNING] BBox malformado en imagen {image_id}: {bbox}")
+                continue
+            x, y, w, h = bbox
             x2 = x + max(w, 1)
             y2 = y + max(h, 1)
             boxes.append(torch.tensor([x, y, x2, y2], dtype=torch.float32))
             labels.append(torch.tensor(ann["category_id"], dtype=torch.int64))
             texts.append(str(ann.get("ocr_text", "")))
+
 
         target = {
             "boxes": torch.stack(boxes),

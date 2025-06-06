@@ -7,7 +7,7 @@ from multimodal_heads import MultimodalFasterRCNN_EfficientB0
 
 # === CONFIG ===
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-num_classes = 12
+num_classes = 15
 batch_size = 1
 epochs = 8
 val_fraction = 0.2
