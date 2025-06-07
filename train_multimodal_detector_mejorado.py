@@ -9,13 +9,14 @@ from multimodal_heads import MultimodalFasterRCNN_EfficientB0
 # === CONFIGURACIÓN GENERAL ===
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 num_classes = 15
-image_root = "datasets/fotos_entrenamiento/train_hechos/images"
-json_path = "train_darkpatterns_multimodal.json"
+image_root = "datasets/fotos_entrenamiento/train_hechos/nuevos"
+#json_path = "train_darkpatterns_multimodal.json"
+json_path = "darkpatterns_multimodal_prueba.json"
 val_fraction = 0.2
 
 # === HIPERPARÁMETROS EDITABLES ===
 BATCH_SIZE = 1
-EPOCHS = 20
+EPOCHS = 10
 LEARNING_RATE = 1e-4
 PATIENCE = 3
 GRAD_CLIP = 1.0
@@ -24,31 +25,33 @@ USE_SCHEDULER = True
 
 # === EVALUACIÓN ===
 def evaluate(model, val_loader):
-    model.eval()
-    correct, total = 0, 0
-    with torch.no_grad():
-        for images, targets in val_loader:
-            if isinstance(images, torch.Tensor):
-                images = list(images)
+    return 0.0  # dummy
 
-            images = [img.to(device) for img in images]
-            for t in targets:
-                if t["boxes"].dim() == 3:
-                    t["boxes"] = t["boxes"].squeeze(0)
-                if t["labels"].dim() == 2:
-                    t["labels"] = t["labels"].squeeze(0)
+    # model.eval()
+    # correct, total = 0, 0
+    # with torch.no_grad():
+    #     for images, targets in val_loader:
+    #         if isinstance(images, torch.Tensor):
+    #             images = list(images)
 
-            outputs = model(images, targets)
-            for pair in outputs:
-                if len(pair) != 2:
-                    continue
-                logits, labels = pair
-                preds = torch.argmax(logits, dim=1)
-                correct += (preds == labels.to(device)).sum().item()
-                total += len(labels)
+    #         images = [img.to(device) for img in images]
+    #         for t in targets:
+    #             if t["boxes"].dim() == 3:
+    #                 t["boxes"] = t["boxes"].squeeze(0)
+    #             if t["labels"].dim() == 2:
+    #                 t["labels"] = t["labels"].squeeze(0)
 
-    model.train()
-    return correct / total if total > 0 else 0.0
+    #         outputs = model(images, targets)
+    #         for pair in outputs:
+    #             if len(pair) != 2:
+    #                 continue
+    #             logits, labels = pair
+    #             preds = torch.argmax(logits, dim=1)
+    #             correct += (preds == labels.to(device)).sum().item()
+    #             total += len(labels)
+
+    # model.train()
+    # return correct / total if total > 0 else 0.0
 
 # === ENTRENAMIENTO ===
 if __name__ == "__main__":

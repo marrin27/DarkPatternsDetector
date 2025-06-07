@@ -7,7 +7,7 @@ import numpy as np
 # --- Configuración del dataset ---
 images_dir = r"datasets\\fotos_entrenamiento\\nuevos"
 labels_dir = r"datasets\\fotos_entrenamiento\\nuevos\\labels"
-output_json_path = r"datasets\\fotos_entrenamiento\\nuevos\\darkpatterns_multimodal_nuevos.json"
+output_json_path = r"darkpatterns_multimodal_prueba.json"
 
 custom_config = r'--oem 3 --psm 6 --dpi 600'
 pytesseract.pytesseract.tesseract_cmd = r"C:\\Program Files\\Tesseract-OCR\\tesseract.exe"

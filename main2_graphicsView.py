@@ -7,7 +7,7 @@ import pytesseract
 from PyQt6.QtWidgets import (
     QApplication, QGraphicsView, QGraphicsScene, QGraphicsRectItem,
     QGraphicsSimpleTextItem, QPushButton, QFrame, QLabel, QWidget,
-    QGraphicsProxyWidget,QGraphicsPolygonItem,QToolTip
+    QGraphicsProxyWidget,QGraphicsPolygonItem,QToolTip,QFileDialog
 )
 from PyQt6.QtGui import QBrush, QPen, QColor, QPainter, QPolygonF
 from PyQt6.QtCore import Qt, QRectF, QTimer, QThread, QObject, pyqtSignal, pyqtSlot, QPointF, QPoint
@@ -15,6 +15,10 @@ from torchvision.transforms import Compose, Resize, ToTensor
 from torchvision.transforms.functional import to_tensor
 from PIL import Image
 from multimodal_heads import MultimodalFasterRCNN_EfficientB0
+from generar_informe_pdf import generar_pdf_informe  # Asume que está en el mismo directorio
+from PIL import Image
+import datetime
+
 
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 LABELS = {
@@ -45,6 +49,7 @@ class InferenceWorker(QObject):
         super().__init__()
         self.model = model
         self.running = True
+        self.informe_data = []  # lista de (PIL image, detecciones)
         self.crop_transform = Compose([Resize((224, 224)), ToTensor()])
 
     @pyqtSlot()
@@ -260,6 +265,15 @@ class OverlayGraphicsView(QGraphicsView):
         self.pause_button.setStyleSheet(button_style)
         self.pause_button.clicked.connect(self.toggle_detection)
 
+        # === Botón Informe (📄) ===
+        self.report_button = QPushButton("📄", self.menu_widget)
+        self.report_button.setToolTip("Generar informe PDF")
+        self.report_button.setGeometry(220, 5, 40, 30)
+        self.report_button.setStyleSheet(button_style)
+        self.report_button.clicked.connect(self.exportar_informe)
+        self.report_button.setEnabled(False)  # Desactivado por defecto
+        self.report_button.clicked.connect(self.generar_informe)
+        
         # === Botón Cerrar (✖) ===
         self.close_button = QPushButton("✖", self.menu_widget)
         self.close_button.setToolTip("Cerrar")
@@ -337,11 +351,24 @@ class OverlayGraphicsView(QGraphicsView):
         if detections == ["no_regions"]:
             self.update_status("🚫 No se encontraron regiones")
             return
+        
+        if len(self.lista_detecciones) > 0:
+            self.report_button.setEnabled(True)
 
         for box in self.boxes:
             self.scene.removeItem(box)
         self.boxes.clear()
         DetectionBox.all_boxes.clear()
+
+        # Captura actual de pantalla
+        with mss.mss() as sct:
+            monitor = sct.monitors[1]
+            frame = sct.grab(monitor)
+            np_img = np.array(frame)[:, :, :3]
+            pil_img = Image.fromarray(np_img)
+
+        # Guardar detecciones para el informe
+        self.informe_data.append((pil_img, detections.copy()))
 
         for priority, ((x1, y1, x2, y2), label, conf) in enumerate(detections[::-1]):
             box = DetectionBox((x1, y1, x2 - x1, y2 - y1), label, conf)
@@ -351,6 +378,30 @@ class OverlayGraphicsView(QGraphicsView):
 
         self.update_status("✅ Detección realizada")
         self.thread.quit()
+        
+    def exportar_informe(self):
+        if not self.informe_data:
+            self.update_status("⚠️ No hay detecciones para exportar")
+            return
+
+        options = QFileDialog.Option()
+        filepath, _ = QFileDialog.getSaveFileName(
+            self,
+            "Guardar informe PDF",
+            f"informe_darkpatterns_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}.pdf",
+            "PDF Files (*.pdf)",
+            options=options
+        )
+
+        if not filepath:
+            self.update_status("❌ Generación cancelada")
+            return
+
+        self.update_status("📄 Generando informe...")
+        generar_pdf_informe(self.informe_data, output_path=filepath)
+        self.update_status("✅ Informe guardado")
+
+
 
 if __name__ == "__main__":
     app = QApplication(sys.argv)
