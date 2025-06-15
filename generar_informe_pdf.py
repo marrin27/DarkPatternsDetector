@@ -1,112 +1,149 @@
+import io
 import os
-import datetime
-from collections import defaultdict
-from PIL import Image, ImageDraw, ImageFont
+import tempfile
 from fpdf import FPDF
-from PyQt6.QtWidgets import QFileDialog
-import matplotlib.pyplot as plt
-
-# Configuración de etiquetas
-LABELS = {
-    0: "Intrusive pop-ups",
-    1: "Trick wording",
-    2: "Visual interference",
-    3: "Preselection",
-    4: "Fake Urgency",
-    5: "Deceptive offer",
-    6: "Obstruction",
-    7: "Fake social proof",
-    8: "Confirmshaming",
-    9: "Forced Action",
-    10: "Forced Continuity",
-    11: "Hidden Information",
-    12: "Hidden costs"
-}
-
-def draw_boxes_on_image(image, detections):
-    draw = ImageDraw.Draw(image)
-    for box, label, score, text in detections:
-        x1, y1, x2, y2 = box
-        draw.rectangle([x1, y1, x2, y2], outline="red", width=3)
-        draw.text((x1 + 4, y1 - 10), f"{label} ({score:.2f})", fill="red")
-    return image
+from collections import Counter
+from matplotlib import pyplot as plt
+from PIL import Image, ImageDraw, ImageFont
+import numpy as np
 
 
-def generate_summary_chart(counts, path):
+def corregir_colores_mss(pil_img):
+    np_img = np.array(pil_img)
+    if np_img.shape[2] == 3:
+        np_img = np_img[..., ::-1]
+    return Image.fromarray(np_img, 'RGB')
+
+
+def generate_pie_chart(counts):
     labels = list(counts.keys())
     values = list(counts.values())
+    total = sum(values)
+    explode = [0.05] * len(labels)
 
-    plt.figure(figsize=(8, 4))
-    plt.barh(labels, values)
-    plt.title("Distribución global de dark patterns detectados")
+    plt.figure(figsize=(6, 6))
+    plt.pie(values, labels=[f"{l} ({v})" for l, v in zip(labels, values)],
+            autopct=lambda p: f"{p:.1f}%" if p > 0 else "", startangle=140, explode=explode)
+    plt.title("Distribución global de dark patterns detectados", fontsize=12)
     plt.tight_layout()
-    plt.savefig(path)
+
+    buf = io.BytesIO()
+    plt.savefig(buf, format='PNG')
     plt.close()
+    buf.seek(0)
+    return buf
 
 
-def generar_pdf_informe(lista_detecciones, output_path=None):
-    resumen_global = defaultdict(int)
-    pdf = FPDF()
-    captura_id = 1
+def draw_boxes_and_grid(img, detecciones, step=100):
+    img = img.convert("RGBA")
+    overlay = Image.new("RGBA", img.size, (255, 255, 255, 0))
+    draw = ImageDraw.Draw(overlay)
+    width, height = img.size
+    grid_color = (128, 128, 128, 128)
+    font_small = ImageFont.load_default()
+    font_large = ImageFont.truetype("arial.ttf", size=26) if os.name == "nt" else font_small
+    font_coords = ImageFont.truetype("arial.ttf", size=22) if os.name == "nt" else font_small
 
-    # === Contar totales globales ===
-    for _, detections in lista_detecciones:
-        for _, label, _, _ in detections:
+    for x in range(0, width, step):
+        draw.line([(x, 0), (x, height)], fill=grid_color, width=1)
+        draw.text((x + 2, 2), str(x), fill="red", font=font_coords)
+
+    for y in range(0, height, step):
+        draw.line([(0, y), (width, y)], fill=grid_color, width=1)
+        draw.text((2, y + 2), str(y), fill="red", font=font_coords)
+
+    for (x1, y1, x2, y2, label, score, _, rec_id) in detecciones:
+        draw.rectangle([x1, y1, x2, y2], outline="red", width=4)
+        cx = int((x1 + x2) / 2)
+        cy = int((y1 + y2) / 2)
+        w = int(x2 - x1)
+        h = int(y2 - y1)
+        draw.text((x1 + 5, max(y1 - 28, 2)), f"#{rec_id}", fill="red", font=font_large)
+
+    return Image.alpha_composite(img, overlay).convert("RGB")
+
+
+class UnicodePDF(FPDF):
+    def __init__(self):
+        super().__init__()
+        self.add_font("NotoSans", "", "NotoSans-Regular.ttf", uni=True)
+        self.set_font("NotoSans", "", 12)
+
+
+def generar_pdf_informe(informe_data, output_path="informe_darkpatterns.pdf"):
+    pdf = UnicodePDF()
+    pdf.set_auto_page_break(auto=True, margin=15)
+    pdf.add_page()
+
+    pdf.set_font("NotoSans", "", 16)
+    pdf.cell(0, 10, "Resumen global de detecciones", ln=True)
+
+    total_imgs = len(informe_data)
+    total_detecciones = 0
+    resumen_global = Counter()
+
+    for _, detecciones in informe_data:
+        for (_, label, _, _) in detecciones:
             resumen_global[label] += 1
+            total_detecciones += 1
 
-    # === Página de resumen general ===
-    pdf.add_page()
-    pdf.set_font("Arial", "B", 16)
-    pdf.cell(0, 10, "Informe de detección de dark patterns", ln=True)
-    pdf.ln(4)
-    pdf.set_font("Arial", "", 12)
-    pdf.cell(0, 10, f"Total de capturas analizadas: {len(lista_detecciones)}", ln=True)
-    total_pads = sum(resumen_global.values())
-    pdf.cell(0, 10, f"Total de regiones con dark patterns: {total_pads}", ln=True)
-    pdf.ln(4)
+    pdf.set_font("NotoSans", "", 12)
+    pdf.cell(0, 10, f"Número total de capturas procesadas: {total_imgs}", ln=True)
+    pdf.cell(0, 10, f"Número total de regiones detectadas: {total_detecciones}", ln=True)
 
-    for label, count in resumen_global.items():
-        pdf.cell(0, 8, f"{label}: {count}", ln=True)
+    if total_detecciones > 0:
+        chart_buf = generate_pie_chart(resumen_global)
+        img = Image.open(chart_buf).convert("RGB")
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".jpg") as tmp:
+            img.save(tmp, format='JPEG')
+            tmp.close()
+            pdf.image(tmp.name, w=180)
+            os.unlink(tmp.name)
+    else:
+        pdf.cell(0, 10, "No se detectaron dark patterns.", ln=True)
 
-    # === Gráfico resumen ===
-    chart_path = "report_output/resumen.png"
-    generate_summary_chart(resumen_global, chart_path)
-    pdf.image(chart_path, x=30, y=pdf.get_y() + 5, w=150)
-    pdf.add_page()
+    for idx, (img, detecciones_raw) in enumerate(informe_data, 1):
+        pdf.add_page()
+        pdf.set_font("NotoSans", "", 14)
+        pdf.cell(0, 10, f"Captura {idx}", ln=True)
 
-    # === Página por captura ===
-    for img, detections in lista_detecciones:
-        timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-        image_path = f"report_frames/frame_{captura_id}_{timestamp}.jpg"
-        img.save(image_path)
-        drawn = draw_boxes_on_image(img.copy(), detections)
-        drawn.save(image_path)
+        detecciones = []
+        for i, (bbox, label, score, text) in enumerate(detecciones_raw, 1):
+            x1, y1, x2, y2 = bbox
+            detecciones.append((x1, y1, x2, y2, label, score, text, i))
 
-        pdf.set_font("Arial", "B", 14)
-        pdf.cell(0, 10, f"Captura {captura_id}", ln=True)
-        pdf.image(image_path, x=20, y=pdf.get_y(), w=170)
-        pdf.ln(105)
+        img = corregir_colores_mss(img)
+        img = draw_boxes_and_grid(img, detecciones)
 
-        pdf.set_font("Arial", "B", 10)
-        pdf.cell(40, 8, "Coordenadas", 1)
-        pdf.cell(50, 8, "Clase", 1)
-        pdf.cell(25, 8, "Confianza", 1)
-        pdf.cell(75, 8, "Texto OCR", 1)
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".jpg") as tmp:
+            img.save(tmp, format='JPEG')
+            tmp.close()
+            pdf.image(tmp.name, w=180)
+            os.unlink(tmp.name)
+
+        pdf.ln(5)
+        pdf.set_font("NotoSans", "", 12)
+        pdf.cell(0, 10, "Detalles de detecciones:", ln=True)
+        pdf.ln(2)
+
+        col_widths = [25, 60, 25, 75]
+        headers = ["#ID", "(cx, cy, w, h)", "Confianza", "Categoría"]
+
+        for header, width in zip(headers, col_widths):
+            pdf.cell(width, 8, header, 1)
         pdf.ln()
 
-        pdf.set_font("Arial", "", 9)
-        for box, label, score, text in detections:
-            pdf.cell(40, 6, str(box), 1)
-            pdf.cell(50, 6, label, 1)
-            pdf.cell(25, 6, f"{score:.2f}", 1)
-            pdf.cell(75, 6, text[:50], 1)
+        pdf.set_font("NotoSans", "", 10)
+        for (x1, y1, x2, y2, label, score, _, i) in detecciones:
+            cx = int((x1 + x2) / 2)
+            cy = int((y1 + y2) / 2)
+            w = int(x2 - x1)
+            h = int(y2 - y1)
+            coords = f"({cx},{cy},{w},{h})"
+            pdf.cell(col_widths[0], 7, f"#{i}", 1)
+            pdf.cell(col_widths[1], 7, coords, 1)
+            pdf.cell(col_widths[2], 7, f"{score:.2f}", 1)
+            pdf.cell(col_widths[3], 7, label, 1)
             pdf.ln()
 
-        pdf.add_page()
-        captura_id += 1
-
-    # === Guardar PDF final ===
-    if output_path is None:
-        output_path = f"report_output/informe_darkpatterns_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}.pdf"
     pdf.output(output_path)
-    print(f"[✓] Informe guardado en: {output_path}")

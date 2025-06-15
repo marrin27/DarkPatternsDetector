@@ -1,125 +1,170 @@
-
+# Entrenamiento con todas las mejoras: AMP, scheduler, loss weighting, fine-tuning parcial, early stopping
+import os
 import torch
 import torch.nn as nn
-from torch.utils.data import DataLoader, random_split
+from torch.utils.data import DataLoader
 from tqdm import tqdm
-from multimodal_datasets import DarkPatternRegionDataset
+from sklearn.metrics import classification_report, confusion_matrix
+import numpy as np
+from multimodal_datasets import DarkPatternRegionDataset, get_stratified_split, get_class_frequencies
 from multimodal_heads import MultimodalFasterRCNN_EfficientB0
 
-# === CONFIGURACIÓN GENERAL ===
+# === CONFIGURACIÓN ===
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-num_classes = 15
-image_root = "datasets/fotos_entrenamiento/train_hechos/nuevos"
-#json_path = "train_darkpatterns_multimodal.json"
-json_path = "darkpatterns_multimodal_prueba.json"
-val_fraction = 0.2
+use_amp = torch.cuda.is_available()
 
-# === HIPERPARÁMETROS EDITABLES ===
-BATCH_SIZE = 1
-EPOCHS = 10
-LEARNING_RATE = 1e-4
-PATIENCE = 3
+# === HIPERPARÁMETROS ===
+BATCH_SIZE = 4
+EPOCHS = 30
+PATIENCE = 5
 GRAD_CLIP = 1.0
+LEARNING_RATE = 1e-4
 SAVE_BEST_MODEL = True
 USE_SCHEDULER = True
+CHECKPOINT_PATH = "checkpoint_best.pth"
+FINAL_MODEL_PATH = "/content/drive/MyDrive/darkpatterns/multimodal_frcnn_efficientb0_full.pth"
 
-# === EVALUACIÓN ===
-def evaluate(model, val_loader):
-    return 0.0  # dummy
+# === DATASET ===
+image_root = "datasets/fotos_entrenamiento/train_hechos/images"
+json_path = "train_darkpatterns_multimodal.json"
+dataset = DarkPatternRegionDataset(json_path, image_root, augment=False)
 
-    # model.eval()
-    # correct, total = 0, 0
-    # with torch.no_grad():
-    #     for images, targets in val_loader:
-    #         if isinstance(images, torch.Tensor):
-    #             images = list(images)
+# Filtrar imágenes sin anotaciones
+dataset.images = [img for img in dataset.images if img["id"] in dataset.grouped_annotations]
 
-    #         images = [img.to(device) for img in images]
-    #         for t in targets:
-    #             if t["boxes"].dim() == 3:
-    #                 t["boxes"] = t["boxes"].squeeze(0)
-    #             if t["labels"].dim() == 2:
-    #                 t["labels"] = t["labels"].squeeze(0)
+train_dataset, val_dataset = get_stratified_split(dataset, json_path, val_fraction=0.2)
 
-    #         outputs = model(images, targets)
-    #         for pair in outputs:
-    #             if len(pair) != 2:
-    #                 continue
-    #             logits, labels = pair
-    #             preds = torch.argmax(logits, dim=1)
-    #             correct += (preds == labels.to(device)).sum().item()
-    #             total += len(labels)
+train_loader = DataLoader(train_dataset, batch_size=BATCH_SIZE, shuffle=True,
+                          collate_fn=lambda x: list(zip(*x)), pin_memory=True)
+val_loader = DataLoader(val_dataset, batch_size=BATCH_SIZE, shuffle=False,
+                        collate_fn=lambda x: list(zip(*x)), pin_memory=True)
 
-    # model.train()
-    # return correct / total if total > 0 else 0.0
+# === CALCULAR PESOS DE CLASE PARA PÉRDIDA ===
+frequencies, _ = get_class_frequencies(train_dataset)
+total = sum(frequencies.values())
+weights = [total / frequencies[i] if i in frequencies else 1.0 for i in range(15)]
+weights_tensor = torch.tensor(weights, dtype=torch.float32, device=device)
+
+# === MODELO ===
+model = MultimodalFasterRCNN_EfficientB0(num_classes=15).to(device)
+
+for param in model.text_encoder.parameters():
+    param.requires_grad = False
+
+optimizer = torch.optim.AdamW(filter(lambda p: p.requires_grad, model.parameters()), lr=LEARNING_RATE)
+criterion = nn.CrossEntropyLoss(weight=weights_tensor)
+scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer, mode='min', factor=0.5, patience=2, verbose=True)
+scaler = torch.amp.GradScaler(enabled=use_amp)
+
+# === CARGA DE CHECKPOINT ===
+start_epoch = 0
+best_val_loss = float("inf")
+early_stop_counter = 0
+if os.path.exists(CHECKPOINT_PATH):
+    print("🔁 Cargando checkpoint previo...")
+    checkpoint = torch.load(CHECKPOINT_PATH, map_location=device)
+    model.load_state_dict(checkpoint['model_state_dict'])
+    optimizer.load_state_dict(checkpoint['optimizer_state_dict'])
+    scaler.load_state_dict(checkpoint['scaler_state_dict'])
+    start_epoch = checkpoint['epoch'] + 1
+    best_val_loss = checkpoint['best_val_loss']
+    early_stop_counter = checkpoint['early_stop_counter']
 
 # === ENTRENAMIENTO ===
-if __name__ == "__main__":
-    dataset = DarkPatternRegionDataset(json_path, image_root)
-    val_size = int(len(dataset) * val_fraction)
-    train_size = len(dataset) - val_size
-    train_dataset, val_dataset = random_split(dataset, [train_size, val_size])
+model.train()
+for epoch in range(start_epoch, EPOCHS):
+    total_loss = 0
+    print(f"\n🟢 [Epoch {epoch + 1}/{EPOCHS}] Entrenando...")
+    with tqdm(total=len(train_loader), unit="batch") as pbar:
+        for images, targets in train_loader:
+            images = [img.to(device) for img in images]
+            for t in targets:
+                if t["boxes"].dim() == 3:
+                    t["boxes"] = t["boxes"].squeeze(0)
+                if t["labels"].dim() == 2:
+                    t["labels"] = t["labels"].squeeze(0)
+                t["boxes"] = t["boxes"].to(device)
+                t["labels"] = t["labels"].to(device)
 
-    train_loader = DataLoader(train_dataset, batch_size=BATCH_SIZE, shuffle=True, collate_fn=lambda x: list(zip(*x)))
-    val_loader = DataLoader(val_dataset, batch_size=BATCH_SIZE, collate_fn=lambda x: list(zip(*x)))
+            optimizer.zero_grad()
+            with torch.amp.autocast(device_type='cuda', enabled=use_amp):
+                outputs = model(images, targets)
+                loss = sum(criterion(logits, labels) for logits, labels in outputs)
 
-    model = MultimodalFasterRCNN_EfficientB0(num_classes).to(device)
-    optimizer = torch.optim.AdamW(model.parameters(), lr=LEARNING_RATE)
-    criterion = nn.CrossEntropyLoss()
+            scaler.scale(loss).backward()
+            scaler.unscale_(optimizer)
+            torch.nn.utils.clip_grad_norm_(model.parameters(), GRAD_CLIP)
+            scaler.step(optimizer)
+            scaler.update()
+
+            total_loss += loss.item()
+            pbar.set_postfix({"Loss": loss.item()})
+            pbar.update(1)
+
+    avg_loss = total_loss / len(train_loader)
+    print(f"[Epoch {epoch + 1}] ➤ Loss Promedio: {avg_loss:.4f}")
 
     if USE_SCHEDULER:
-        scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer, mode="min", patience=2, factor=0.5, verbose=True)
+        scheduler.step(avg_loss)
 
-    best_val_loss = float("inf")
-    early_stop_counter = 0
+    if SAVE_BEST_MODEL and avg_loss < best_val_loss:
+        best_val_loss = avg_loss
+        torch.save({
+            'epoch': epoch,
+            'model_state_dict': model.state_dict(),
+            'optimizer_state_dict': optimizer.state_dict(),
+            'scaler_state_dict': scaler.state_dict(),
+            'best_val_loss': best_val_loss,
+            'early_stop_counter': 0
+        }, CHECKPOINT_PATH)
+        print("💾 Mejor modelo actualizado y guardado.")
+        early_stop_counter = 0
+    else:
+        early_stop_counter += 1
+        print(f"⚠️ Sin mejora. early_stop_counter = {early_stop_counter}")
+        if early_stop_counter >= PATIENCE:
+            print("🛑 Early stopping activado.")
+            break
 
-    model.train()
-    for epoch in range(EPOCHS):
-        total_loss = 0
-        print(f"\n[Epoch {epoch + 1}/{EPOCHS}] Entrenando...")
-        with tqdm(total=len(train_loader), unit="batch") as pbar:
-            for images, targets in train_loader:
-                images = [img.to(device) for img in images]
-                targets = list(targets)
+# === GUARDADO FINAL ===
+torch.save(model.state_dict(), FINAL_MODEL_PATH)
+print(f"✅ Modelo final guardado en: {FINAL_MODEL_PATH}")
 
-                for t in targets:
-                    if t["boxes"].dim() == 3:
-                        t["boxes"] = t["boxes"].squeeze(0)
-                    if t["labels"].dim() == 2:
-                        t["labels"] = t["labels"].squeeze(0)
+# === EVALUACIÓN FINAL ===
+print("\n🔍 Evaluando modelo final sobre conjunto de validación...")
+model.load_state_dict(torch.load(FINAL_MODEL_PATH, map_location=device))
+model.eval()
 
-                optimizer.zero_grad()
-                outputs = model(images, targets)
 
-                loss = 0
-                for logits, labels in outputs:
-                    loss += criterion(logits, labels.to(device))
+from collections import defaultdict
+from sklearn.metrics import classification_report, confusion_matrix
 
-                loss.backward()
-                torch.nn.utils.clip_grad_norm_(model.parameters(), GRAD_CLIP)
-                optimizer.step()
-                total_loss += loss.item()
-                pbar.set_postfix({"Loss": loss.item()})
-                pbar.update(1)
+y_true, y_pred = [], []
 
-        avg_loss = total_loss / len(train_loader)
-        val_acc = evaluate(model, val_loader)
-        print(f"[Epoch {epoch+1}] Loss Promedio: {avg_loss:.4f} | Accuracy Validación: {val_acc:.2%}")
+with torch.no_grad():
+    for images, targets in tqdm(val_loader, desc="Evaluando"):
+        images = [img.to(device) for img in images]
+        for t in targets:
+            if t["boxes"].dim() == 3:
+                t["boxes"] = t["boxes"].squeeze(0)
+            if t["labels"].dim() == 2:
+                t["labels"] = t["labels"].squeeze(0)
+            t["boxes"] = t["boxes"].to(device)
+            t["labels"] = t["labels"].to(device)
 
-        if USE_SCHEDULER:
-            scheduler.step(avg_loss)
+        model.train()
+        with torch.amp.autocast(device_type='cuda', enabled=use_amp):
+            outputs = model(images, targets)
+        model.eval()
 
-        if SAVE_BEST_MODEL and avg_loss < best_val_loss:
-            best_val_loss = avg_loss
-            torch.save(model.state_dict(), "best_model.pth")
-            print("✓ Modelo mejor guardado como 'best_model.pth'")
-            early_stop_counter = 0
-        else:
-            early_stop_counter += 1
-            if early_stop_counter >= PATIENCE:
-                print("🛑 Early stopping activado.")
-                break
+        for logits, labels in outputs:
+            preds = torch.argmax(logits, dim=1)
+            y_true.extend(labels.cpu().numpy())
+            y_pred.extend(preds.cpu().numpy())
 
-    print("[INFO] Guardando modelo final...")
-    torch.save(model.state_dict(), "multimodal_frcnn_efficientb0_full.pth")
-    print("✓ Modelo final guardado como 'multimodal_frcnn_efficientb0_full.pth'")
+print("\n✅ Accuracy global: {:.2f}%".format((np.array(y_true) == np.array(y_pred)).mean() * 100))
+print("\n📊 Reporte por clase:")
+print(classification_report(y_true, y_pred, digits=3))
+print("\n🧩 Matriz de confusión:")
+print(confusion_matrix(y_true, y_pred))
+
