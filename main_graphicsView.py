@@ -14,12 +14,15 @@ from PyQt6.QtCore import Qt, QRectF, QTimer, QThread, QObject, pyqtSignal, pyqtS
 from torchvision.transforms import Compose, Resize, ToTensor
 from torchvision.transforms.functional import to_tensor
 from PIL import Image
-from multimodal_heads import MultimodalFasterRCNN_EfficientB0
-from generar_informe_pdf import generar_pdf_informe  # Asume que está en el mismo directorio
+from train.model import MultimodalFasterRCNN_EfficientB0
+from utils.pdf_report import generar_pdf_informe  # Asume que está en el mismo directorio
 from PIL import Image
 import datetime
 from enum import Enum
 
+import os
+os.environ["TRANSFORMERS_NO_TF"] = "1"    # evita que intente cargar TensorFlow
+os.environ["TRANSFORMERS_NO_FLAX"] = "1"  # evita que intente cargar JAX/Flax
 
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 LABELS = {
@@ -299,11 +302,10 @@ class OverlayGraphicsView(QGraphicsView):
                 background-color: rgba(100, 100, 100, 30);
             }
         """
-
-        self.toggle_button = self._create_button(self.menu_widget, self.qta.icon('fa5s.angle-up', color='white'), "Ocultar menú", 365, button_style, self.hide_menu)
-        self.pause_button = self._create_button(self.menu_widget, self.icon_pause, "Pausar/Reanudar la detección", 400, button_style, self.toggle_detection)
         self.report_button = self._create_button(self.menu_widget,self.icon_pdf_disabled,"Generar informe PDF",330,button_style,self.exportar_informe)
         self.report_button.setEnabled(False)
+        self.toggle_button = self._create_button(self.menu_widget, self.qta.icon('fa5s.angle-up', color='white'), "Ocultar menú", 365, button_style, self.hide_menu)
+        self.pause_button = self._create_button(self.menu_widget, self.icon_pause, "Pausar/Reanudar la detección", 400, button_style, self.toggle_detection)
         self.close_button = self._create_button(self.menu_widget, self.qta.icon('fa5s.times', color='white'), "Cerrar aplicación", 435, button_style, QApplication.quit)
 
         self.status_label = QLabel(DetectionStatus.THINKING.value, self.menu_widget)
@@ -361,7 +363,8 @@ class OverlayGraphicsView(QGraphicsView):
 
     def load_model(self):
         self.model = MultimodalFasterRCNN_EfficientB0(num_classes=15).to(DEVICE)
-        self.model.load_state_dict(torch.load("multimodal_frcnn_efficientb0_full.pth", map_location=DEVICE))
+        checkpoint = torch.load("multimodal_frcnn_efficientb0_full.pth", map_location=DEVICE)
+        self.model.load_state_dict(checkpoint)
         self.model.eval()
 
         self.thread = QThread()
