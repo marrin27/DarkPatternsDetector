@@ -1,8 +1,0 @@
-# Ignorar todos los archivos ZIP
-*.zip
-
-# Ignorar la configuración local de VS Code
-.vscode/
-
-# Ignorar los byte-code caches de Python
-__pycache__/
