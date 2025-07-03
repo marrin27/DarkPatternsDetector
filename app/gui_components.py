@@ -51,26 +51,32 @@ class DetectionBox(QGraphicsRectItem):
 
 
 class DraggableMenu(QWidget):
-    """Barra superior que se arrastra horizontalmente."""
-    def __init__(self, width: int, height: int, view_reference) -> None:
+    def __init__(self, width, height, view_reference):
         super().__init__()
         self.setFixedSize(width, height)
-        self._view = view_reference
-        self._dragging = False
-        self._offset = QPoint()
+        self.dragging = False
+        self.offset = QPoint()
+        self.view = view_reference  # referencia directa al OverlayGraphicsView
 
-    # ---------- Eventos de drag ----------
-    def mousePressEvent(self, e):
-        if e.button() == Qt.MouseButton.LeftButton:
-            self._dragging = True
-            self._offset = e.globalPosition().toPoint() - self._view.menu_proxy.pos().toPoint()
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.dragging = True
+            self.offset = event.globalPosition().toPoint() - self.view.menu_proxy.pos().toPoint()
 
-    def mouseMoveEvent(self, e):
-        if self._dragging:
-            new_x = (e.globalPosition().toPoint() - self._offset).x()
+    def mouseMoveEvent(self, event):
+        if self.dragging:
+            new_x = (event.globalPosition().toPoint() - self.offset).x()
             new_x = max(0, min(new_x, QApplication.primaryScreen().geometry().width() - self.width()))
-            self._view.menu_proxy.setPos(new_x, 0)
-            self._view.menu_polygon.setPos(new_x, 0)
+            self.view.menu_proxy.setPos(new_x, 0)
+            self.view.menu_polygon.setPos(new_x, 0)
 
-    def mouseReleaseEvent(self, _):
-        self._dragging = False
+    def mouseReleaseEvent(self, event):
+        self.dragging = False
+        
+    def enterEvent(self, event):
+        self.view.menu_polygon.setBrush(QBrush(QColor(34, 113, 179, 200)))  # más opaco
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self.view.menu_polygon.setBrush(QBrush(QColor(34, 113, 179, 150)))  # menos opaco
+        super().leaveEvent(event)
