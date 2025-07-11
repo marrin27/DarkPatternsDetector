@@ -5,50 +5,48 @@ from __future__ import annotations
 from typing import List
 
 from PyQt6.QtCore import Qt, QPoint, QPointF, QRectF
-from PyQt6.QtGui import QBrush, QColor, QPen, QPolygonF
-from PyQt6.QtWidgets import (QApplication, QGraphicsPolygonItem, QGraphicsProxyWidget,
+from PyQt6.QtGui import QBrush, QColor, QPen, QPolygonF,QCursor
+from PyQt6.QtWidgets import (QToolTip,QApplication, QGraphicsPolygonItem, QGraphicsProxyWidget,
                              QGraphicsRectItem, QGraphicsSimpleTextItem, QPushButton, QWidget)
 
-class DetectionBox(QGraphicsRectItem):
-    """Rectángulo con texto flotante; gestiona highlight sobre el más pequeño bajo el cursor."""
-    all_boxes: List["DetectionBox"] = []
 
-    def __init__(self, rect, label, confidence):
+class DetectionBox(QGraphicsRectItem):
+    all_boxes = []
+
+    def __init__(self, rect, label, confidence, ocr_text=None):
         super().__init__(QRectF(*rect))
+        self.setAcceptHoverEvents(True)
         self.default_pen = QPen(QColor(255, 224, 178), 1)
-        self.hover_pen   = QPen(QColor(255, 224, 178), 2)
+        self.hover_pen = QPen(QColor(255, 224, 178), 2)
         self.setBrush(QBrush(QColor(255, 224, 178, 50)))
         self.setPen(self.default_pen)
-        self.setAcceptHoverEvents(True)
-
-        self._label_item = QGraphicsSimpleTextItem(f"{label} ({confidence:.2f})", self)
-        self._label_item.setBrush(QBrush(Qt.GlobalColor.black))
-        self._label_item.setPos(rect[0] + 5, rect[1] - 20)
-        self._label_item.setVisible(False)
-
+        self.label = label
+        self.confidence = confidence
+        self.ocr_text = ocr_text or ""
         DetectionBox.all_boxes.append(self)
 
-    # ---------- Eventos de hover ----------
     def hoverEnterEvent(self, event):
-        cursor = event.scenePos()
-        smallest = min((b for b in DetectionBox.all_boxes if b.contains(cursor)),
-                       key=lambda b: b.rect().width()*b.rect().height(),
-                       default=None)
-        if smallest is self:    # solo resaltar el más pequeño
-            for box in DetectionBox.all_boxes:
-                box.setBrush(QBrush(Qt.GlobalColor.transparent))
-                box.setPen(self.default_pen)
-            self.setPen(self.hover_pen)
-            self._label_item.setVisible(True)
+        # Highlight visual: todas transparentes salvo la activa, solo borde visible en la activa
+        for box in DetectionBox.all_boxes:
+            box.setBrush(QBrush(Qt.GlobalColor.transparent))
+            box.setPen(box.default_pen)
+        self.setPen(self.hover_pen)
+
+        # Tooltip Qt
+        tooltip_text = f"{self.label} ({self.confidence:.2f})"
+        if self.ocr_text:
+            tooltip_text += f"\nTexto OCR: {self.ocr_text[:128]}{'...' if len(self.ocr_text)>128 else ''}"
+        QToolTip.showText(QCursor.pos(), tooltip_text)
+
         super().hoverEnterEvent(event)
 
     def hoverLeaveEvent(self, event):
+        # Todas recuperan el fondo y borde normal
         for box in DetectionBox.all_boxes:
             box.setBrush(QBrush(QColor(255, 224, 178, 50)))
             box.setPen(box.default_pen)
-        self._label_item.setVisible(False)
+        QToolTip.hideText()
         super().hoverLeaveEvent(event)
-
 
 class DraggableMenu(QWidget):
     def __init__(self, width, height, view_reference):

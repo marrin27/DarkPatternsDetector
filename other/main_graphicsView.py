@@ -363,7 +363,7 @@ class OverlayGraphicsView(QGraphicsView):
 
     def load_model(self):
         self.model = MultimodalFasterRCNN_EfficientB0(num_classes=15).to(DEVICE)
-        checkpoint = torch.load("multimodal_frcnn_efficientb0_full.pth", map_location=DEVICE)
+        checkpoint = torch.load("model.pth", map_location=DEVICE)
         self.model.load_state_dict(checkpoint)
         self.model.eval()
 
@@ -433,3 +433,4 @@ if __name__ == "__main__":
     app = QApplication(sys.argv)
     overlay = OverlayGraphicsView()
     sys.exit(app.exec())
+    
