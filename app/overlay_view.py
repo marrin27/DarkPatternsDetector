@@ -2,10 +2,6 @@ from __future__ import annotations
 import datetime
 from pathlib import Path
 import torch
-import numpy as np
-import cv2
-import mss
-from PIL import Image
 from PyQt6.QtCore import (
     Qt, QTimer, QThread, QPointF, QRectF, pyqtSignal, pyqtSlot, QObject
 )
@@ -221,11 +217,28 @@ class OverlayGraphicsView(QGraphicsView):
 
     def worker_loop(self):
         self.worker_timer = QTimer()
-        self.worker_timer.setInterval(350)  # 350 ms: más fluido, menos latencia
+        self.worker_timer.setInterval(350)  # Intervalo inicial
         self.worker_timer.timeout.connect(self.worker.run)
         self.worker_timer.start()
 
-    def on_detections_ready(self, result):
+    def on_detections_ready(self, data):
+        """
+        Ahora data es un dict: {'result': ..., 'elapsed': ...}
+        """
+        # Ajusta el timer según tiempo real de ciclo:
+        min_interval = 100  # ms
+        max_interval = 2000 # ms
+        elapsed = data.get('elapsed', 350)
+        intervalo_nuevo = int(max(min_interval, min(max_interval, elapsed + 20)))
+        try:
+            self.worker_timer.setInterval(intervalo_nuevo)
+            print(f"[INFO] Nuevo intervalo de ciclo ajustado a: {intervalo_nuevo} ms")
+
+        except Exception as e:
+            print(f"Error ajustando intervalo de worker: {e}")
+
+        result = data['result']
+
         if not self.running or self.current_status == DetectionStatus.PAUSED.value:
             return
         if "no_regions" in result:
@@ -249,7 +262,6 @@ class OverlayGraphicsView(QGraphicsView):
             self.scene.addItem(box)
             self.boxes.append(box)
 
-
         self.enable_report_button()
         self.update_status_wait(DetectionStatus.DETECTED.value)
 
@@ -260,25 +272,43 @@ class OverlayGraphicsView(QGraphicsView):
             "PDF Files (*.pdf)"
         )
         if not filepath:
-            self.update_status_special(DetectionStatus.REPORT_CANCELLED.value, delay=2000)
+            self.update_status_special(DetectionStatus.REPORT_CANCELLED.value)
             return
 
         if not self.informe_data:
-            self.update_status_special(DetectionStatus.REPORT_EMPTY.value, delay=2000)
+            self.update_status_special(DetectionStatus.REPORT_EMPTY.value)
             return
 
         self.update_status(DetectionStatus.REPORT_GENERATING.value)
         generar_pdf_informe(self.informe_data, output_path=filepath)
-        self.update_status_special(DetectionStatus.REPORT_READY.value, delay=2000)
+        self.update_status_special(DetectionStatus.REPORT_READY.value)
 
-    def update_status_wait(self, status, wait_time=1000):
+    def update_status_wait(self, status, wait_time=None):
+        # Personalizamos el tiempo de espera para cada estado
+        if status == DetectionStatus.DETECTED.value:
+            wait_time = 2000  # 2 segundos
+        elif status == DetectionStatus.NO_REGIONS.value:
+            wait_time = 2000  # 2 segundos
+        else:
+            if wait_time is None:
+                wait_time = 1000  # Por defecto
+
         self.update_status(status)
         QTimer.singleShot(
             wait_time,
             lambda: self.update_status(DetectionStatus.THINKING.value) if self.running else self.update_status(DetectionStatus.PAUSED.value)
         )
 
-    def update_status_special(self, text, delay=2000):
+    def update_status_special(self, text, delay=None):
+        # Personalizamos el tiempo de espera para los informes PDF
+        if text == DetectionStatus.REPORT_READY.value:
+            delay = 1000  # 1 segundo
+        elif text == DetectionStatus.REPORT_CANCELLED.value:
+            delay = 1000  # 1 segundo
+        else:
+            if delay is None:
+                delay = 2000  # Por defecto
+
         self.update_status(text)
         QTimer.singleShot(
             delay,

@@ -20,7 +20,7 @@ LABELS = {
     12: "Hidden costs",            13: "Disguised ads",         14: "Comparison prevention"
 }
 
-CONFIDENCE_THRESHOLD: float = 0.8
+CONFIDENCE_THRESHOLD: float = 0.7
 
 class DetectionStatus(Enum):
     THINKING          = "🧠 Pensando..."
