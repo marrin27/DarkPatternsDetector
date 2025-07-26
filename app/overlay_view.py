@@ -1,24 +1,21 @@
 from __future__ import annotations
 import datetime
-from pathlib import Path
 import torch
 from PyQt6.QtCore import (
-    Qt, QTimer, QThread, QPointF, QRectF, pyqtSignal, pyqtSlot, QObject
+    Qt, QTimer, QThread, QPointF, QRectF, QRect
 )
 from PyQt6.QtGui  import (
     QBrush, QColor, QIcon, QPainter, QPen, QPolygonF
 )
-from PyQt6.QtWidgets import (
+from PyQt6.QtWidgets import (QMessageBox,
     QApplication, QGraphicsView, QGraphicsScene, QGraphicsRectItem,
     QGraphicsPolygonItem, QGraphicsProxyWidget, QFrame, QLabel, QPushButton,
     QFileDialog
 )
-from torchvision.transforms import Compose, Resize, ToTensor
-from torchvision.transforms.functional import to_tensor
 
-from .constants      import DEVICE, DetectionStatus, CONFIDENCE_THRESHOLD, LABELS
+from .constants      import DEVICE, DetectionStatus, LABELS, LABEL_DESCRIPTIONS
 from .worker         import InferenceWorker
-from .gui_components import DetectionBox, DraggableMenu
+from .gui_components import DetectionBox, DraggableMenu, CustomTooltip
 from utils.pdf_report import generar_pdf_informe
 from train.model      import MultimodalFasterRCNN_EfficientB0
 
@@ -34,11 +31,19 @@ class OverlayGraphicsView(QGraphicsView):
 
         self.informe_data = []
         self.boxes = []
-        self.running = True
+        self.running = False
         self.current_status = None
         self.last_detections = None  # NUEVO: para evitar repintados inútiles
+        self.tooltip = CustomTooltip(parent=None)  # Widget flotante, independiente
 
-        self.init_border()
+        # FACTOR DE ESCALA DPI DEL MONITOR PRINCIPAL
+        screen = QApplication.primaryScreen()
+        
+
+        print(f"Screen geometry: {screen.geometry().width()}x{screen.geometry().height()}")
+        print(f"Physical DPI: {screen.physicalDotsPerInchX()} / Logical DPI: {screen.logicalDotsPerInchX()}")
+        print(f"Viewport size: {self.viewport().width()} x {self.viewport().height()}")
+
         self.init_menu()
         self.load_model()
 
@@ -58,13 +63,21 @@ class OverlayGraphicsView(QGraphicsView):
     def _init_scene(self):
         self.scene = QGraphicsScene(self)
         self.setScene(self.scene)
-        self.setSceneRect(QRectF(QApplication.primaryScreen().geometry()))
         # Fondo explícitamente transparente
         self.setBackgroundBrush(QBrush(Qt.GlobalColor.transparent))
         self.scene.setBackgroundBrush(QBrush(Qt.GlobalColor.transparent))
-        # Muestra la ventana fullscreen SOLO cuando todo esté listo
-        QTimer.singleShot(10, self.showFullScreen)
+        # Muestra la ventana fullscreen y después ajusta el tamaño de la escena
+        QTimer.singleShot(15, self._show_and_fix_scene)
 
+    def _show_and_fix_scene(self):
+        self.showFullScreen()
+        screen_geo = QApplication.primaryScreen().geometry()
+        self.setSceneRect(QRectF(screen_geo))
+        self.scene.setSceneRect(QRectF(screen_geo))
+        print(f"[DEBUG] Scene rect set to {self.scene.width()} x {self.scene.height()}")
+        self.init_border()  # <--- AHORA AQUÍ, no antes
+        print("Qt scene rect:", self.sceneRect())
+        print("Qt screen geometry:", QApplication.primaryScreen().geometry())
 
     def init_border(self):
         rect = QGraphicsRectItem(self.sceneRect())
@@ -121,21 +134,27 @@ class OverlayGraphicsView(QGraphicsView):
             330, button_style, self.exportar_informe
         )
         self.report_button.setEnabled(False)
+        self.report_button.setToolTip("Genera un informe PDF con las detecciones realizadas.")
 
         self.toggle_button = self._create_button(
             self.menu_widget, self.qta.icon('fa5s.angle-up', color='white'),
             "Ocultar menú", 365, button_style, self.hide_menu
         )
+        self.toggle_button.setToolTip("Oculta el menú superior. Haz clic en la barra azul para mostrarlo de nuevo.")
+
         self.pause_button = self._create_button(
-            self.menu_widget, self.icon_pause,
+            self.menu_widget, self.icon_play,
             "Pausar/Reanudar la detección", 400, button_style, self.toggle_detection
         )
+        self.pause_button.setToolTip("Pausa o reanuda la detección automática de patrones oscuros.")
+
         self.close_button = self._create_button(
             self.menu_widget, self.qta.icon('fa5s.times', color='white'),
             "Cerrar aplicación", 435, button_style, QApplication.quit
         )
+        self.close_button.setToolTip("Cierra la aplicación.")
 
-        self.status_label = QLabel(DetectionStatus.THINKING.value, self.menu_widget)
+        self.status_label = QLabel(DetectionStatus.PAUSED.value, self.menu_widget)
         self.status_label.setGeometry(10, 4, 310, 24)
         self.status_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.status_label.setStyleSheet(
@@ -151,7 +170,7 @@ class OverlayGraphicsView(QGraphicsView):
     def _create_button(self, parent, icon, tooltip, x_pos, style, callback):
         btn = QPushButton(parent)
         btn.setIcon(QIcon(icon.pixmap(24, 24)))
-        btn.setToolTip(tooltip)
+        btn.setToolTip(tooltip)  # El tooltip por defecto, pero lo puedes sobreescribir abajo
         btn.setGeometry(x_pos, 4, 30, 24)
         btn.setStyleSheet(style)
         btn.clicked.connect(callback)
@@ -182,6 +201,40 @@ class OverlayGraphicsView(QGraphicsView):
             self.status_label.setText(text)
             self.current_status = text
 
+    def show_detection_tooltip(self, box, _cursor_pos=None):
+        label_id = next((k for k, v in LABELS.items() if v == box.label), None)
+        desc = LABEL_DESCRIPTIONS.get(label_id, "Sin descripción disponible.")
+        html = f"""
+        <b>{box.label}</b><br>
+        <span>Confianza: {100 * box.confidence:.0f}%</span>
+        <p>{desc}</p>
+        """
+        # Calcula la posición global de la DetectionBox
+        box_rect = box.sceneBoundingRect()
+        view_pos = self.viewport().mapToGlobal(self.mapFromScene(box_rect.topLeft()))
+        prefer_rect = QRect(
+            int(view_pos.x()),
+            int(view_pos.y()),
+            int(box_rect.width()),
+            int(box_rect.height())
+        )
+        self.tooltip.show_tooltip(html, prefer_rect)
+
+    def hide_detection_tooltip(self):
+        self.tooltip.hide_tooltip()
+
+    def mouseMoveEvent(self, event):
+        pos = self.mapToScene(event.position().toPoint())
+        boxes_under = [box for box in self.boxes if box.rect().contains(box.mapFromScene(pos))]
+        if boxes_under:
+            smallest = min(boxes_under, key=lambda b: b.area())
+            for box in self.boxes:
+                box.set_hover(box is smallest)
+        else:
+            for box in self.boxes:
+                box.set_hover(False)
+        super().mouseMoveEvent(event)
+    
     def toggle_detection(self):
         if self.running:
             self.running = False
@@ -197,10 +250,12 @@ class OverlayGraphicsView(QGraphicsView):
 
     def clear_overlay(self):
         for box in self.boxes:
+            box.set_hover(False)
             self.scene.removeItem(box)
         self.boxes.clear()
         DetectionBox.all_boxes.clear()
         self.last_detections = None
+        self.hide_detection_tooltip()  # <-- Asegura que se oculta siempre al limpiar
 
     def load_model(self):
         self.model = MultimodalFasterRCNN_EfficientB0(num_classes=15).to(DEVICE)
@@ -222,18 +277,13 @@ class OverlayGraphicsView(QGraphicsView):
         self.worker_timer.start()
 
     def on_detections_ready(self, data):
-        """
-        Ahora data es un dict: {'result': ..., 'elapsed': ...}
-        """
-        # Ajusta el timer según tiempo real de ciclo:
-        min_interval = 100  # ms
-        max_interval = 2000 # ms
+        min_interval = 100
+        max_interval = 2000
         elapsed = data.get('elapsed', 350)
         intervalo_nuevo = int(max(min_interval, min(max_interval, elapsed + 20)))
         try:
             self.worker_timer.setInterval(intervalo_nuevo)
             print(f"[INFO] Nuevo intervalo de ciclo ajustado a: {intervalo_nuevo} ms")
-
         except Exception as e:
             print(f"Error ajustando intervalo de worker: {e}")
 
@@ -250,17 +300,27 @@ class OverlayGraphicsView(QGraphicsView):
 
         pil_img, detecciones = result
         if self.last_detections == detecciones:
-            return  # NO repintar si las detecciones no han cambiado
+            return
 
         self.last_detections = detecciones
         self.clear_overlay()
         self.informe_data.append((pil_img.copy(), detecciones.copy()))
 
+        # ------ Aquí: cálculo del factor de escala geométrico REAL ------
+        scale_x = pil_img.size[0] / self.scene.width()
+        scale_y = pil_img.size[1] / self.scene.height()
+        print(f"[DEBUG] Corrección de escala geométrica: x={scale_x} y={scale_y}")
+
         for priority, ((x1, y1, x2, y2), label, conf, text) in enumerate(detecciones[::-1]):
-            box = DetectionBox((x1, y1, x2 - x1, y2 - y1), label, conf)
+            x1_corr = x1 / scale_x
+            y1_corr = y1 / scale_y
+            x2_corr = x2 / scale_x
+            y2_corr = y2 / scale_y
+            box = DetectionBox((x1_corr, y1_corr, x2_corr - x1_corr, y2_corr - y1_corr), label, conf, view=self)
             box.setZValue(priority)
             self.scene.addItem(box)
             self.boxes.append(box)
+        # ----------------------------------------------------------------
 
         self.enable_report_button()
         self.update_status_wait(DetectionStatus.DETECTED.value)
@@ -275,13 +335,26 @@ class OverlayGraphicsView(QGraphicsView):
             self.update_status_special(DetectionStatus.REPORT_CANCELLED.value)
             return
 
-        if not self.informe_data:
-            self.update_status_special(DetectionStatus.REPORT_EMPTY.value)
-            return
 
         self.update_status(DetectionStatus.REPORT_GENERATING.value)
-        generar_pdf_informe(self.informe_data, output_path=filepath)
-        self.update_status_special(DetectionStatus.REPORT_READY.value)
+        try:
+            generar_pdf_informe(self.informe_data, output_path=filepath)
+            self.update_status_special(DetectionStatus.REPORT_READY.value)
+        except PermissionError:
+            self.update_status_special(DetectionStatus.REPORT_CANCELLED.value)
+            QMessageBox.critical(
+                self, "Error de permisos",
+                "No se pudo guardar el PDF.\n\n"
+                "¿El archivo está abierto en otra aplicación?\n"
+                "Cierra cualquier visor de PDF y vuelve a intentarlo.\n"
+                "Si el problema persiste, guarda en otra carpeta."
+            )
+        except Exception as e:
+            self.update_status_special(DetectionStatus.REPORT_CANCELLED.value)
+            QMessageBox.critical(
+                self, "Error inesperado",
+                f"Ha ocurrido un error al guardar el PDF:\n\n{e}"
+            )
 
     def update_status_wait(self, status, wait_time=None):
         # Personalizamos el tiempo de espera para cada estado
@@ -318,3 +391,10 @@ class OverlayGraphicsView(QGraphicsView):
     def enable_report_button(self):
         self.report_button.setEnabled(True)
         self.report_button.setIcon(QIcon(self.icon_pdf_enabled.pixmap(24, 24)))
+
+    def leaveEvent(self, event):
+        # Quita el hover visual y el tooltip custom al salir de la ventana
+        for box in self.boxes:
+            box.set_hover(False)
+        self.hide_detection_tooltip()
+        super().leaveEvent(event)
