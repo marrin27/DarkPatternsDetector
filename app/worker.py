@@ -8,7 +8,8 @@ Pipeline paralelo con 4 etapas usando queue.Queue + threading.Thread:
 Cada etapa trabaja en un hilo separado y se comunica por colas.
 Reduce drásticamente la latencia total.
 
-@author: TuNombre
+@author: Mario Rincón Sanz
+@version: 1.0
 """
 
 from __future__ import annotations
