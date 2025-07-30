@@ -3,8 +3,6 @@ Thread worker para capturar pantalla, hacer OCR y clasificación multimodal.
 Se aísla de la UI para que pueda evolucionar (batch-size, FPS, etc.) sin tocar la vista.
 """
 from __future__ import annotations
-import datetime
-from enum import Enum
 from typing import List, Tuple
 
 import cv2
@@ -22,13 +20,15 @@ from train.model import MultimodalFasterRCNN_EfficientB0
 
 class InferenceWorker(QObject):
     """Ejecuta el bucle de inferencia dentro de su propio QThread."""
-    result_ready = pyqtSignal(object)           # (pil_img, detections) | ["no_regions"]
+    # Emite un Tuple[pil_img, detections] o ["no_regions"] si no hay resultados
+    result_ready = pyqtSignal(object)
 
     def __init__(self, model: MultimodalFasterRCNN_EfficientB0, interval_ms: int = 2000) -> None:
         super().__init__()
         self.model = model
         self.interval_ms = interval_ms
         self.running = True
+        # Transformación base para crops de ROI
         self.crop_transform = Compose([Resize((224, 224)), ToTensor()])
 
     # ---------- MÉTODO PRINCIPAL (se conecta al QTimer) ----------
@@ -37,26 +37,26 @@ class InferenceWorker(QObject):
         if not self.running:
             return
 
+        # Paso 1: captura de pantalla
         pil_img, frame = self._grab_screen()
+
+        # Paso 2: OCR para obtener texto en UI
         ocr_regions = self._extract_ocr_regions(frame)
 
-        # --------- Detección de regiones de interés por el detector base ---------
-        with torch.no_grad():
-            detections = self.model.detector([to_tensor(pil_img).to(DEVICE)])[0]
+        # Paso 3: detección de posibles elementos de interés
+        detections = self._run_detector(pil_img)
 
+        # Paso 4: recorte de regiones y asociación con texto
         valid_boxes, crops, texts = self._prepare_region_crops(frame, detections, ocr_regions)
         if not crops:
             self.result_ready.emit(["no_regions"])
             return
 
-        outputs = self.model.mm_infer(crops, texts)
-        pred_probs = torch.softmax(outputs, dim=1)
-        scores, pred_labels = torch.max(pred_probs, dim=1)
+        # Paso 5: clasificación multimodal de cada ROI
+        pred_labels, scores = self._classify_regions(crops, texts)
 
-        result = []
-        for box, label, score, text in zip(valid_boxes, pred_labels, scores, texts):
-            if score.item() >= CONFIDENCE_THRESHOLD and label.item() < 13:
-                result.append((box, LABELS[label.item()], score.item(), text))
+        # Paso 6: filtrado y empaquetado de resultados
+        result = self._build_results(valid_boxes, pred_labels, scores, texts)
 
         self.result_ready.emit(["no_regions"] if not result else (pil_img, result))
 
@@ -90,3 +90,23 @@ class InferenceWorker(QObject):
                                   if ox1 >= x1 and oy1 >= y1 and ox2 <= x2 and oy2 <= y2))
             valid_boxes.append((x1, y1, x2, y2))
         return valid_boxes, crops, texts
+
+    def _run_detector(self, pil_img: Image.Image):
+        """Ejecuta el detector base del modelo."""
+        with torch.no_grad():
+            return self.model.detector([to_tensor(pil_img).to(DEVICE)])[0]
+
+    def _classify_regions(self, crops: List[torch.Tensor], texts: List[str]):
+        """Clasifica cada región combinando imagen y texto."""
+        outputs = self.model.mm_infer(crops, texts)
+        probs = torch.softmax(outputs, dim=1)
+        scores, pred_labels = torch.max(probs, dim=1)
+        return pred_labels, scores
+
+    def _build_results(self, valid_boxes, pred_labels, scores, texts):
+        """Convierte los índices en nombres de clase y filtra por confianza."""
+        result = []
+        for box, label, score, text in zip(valid_boxes, pred_labels, scores, texts):
+            if score.item() >= CONFIDENCE_THRESHOLD and label.item() < 13:
+                result.append((box, LABELS[label.item()], score.item(), text))
+        return result
