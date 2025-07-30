@@ -2,11 +2,8 @@
 Pipeline paralelo con 4 etapas usando queue.Queue + threading.Thread:
 - Captura de pantalla
 - Detección visual (Faster R-CNN)
-- OCR por ROI
+- OCR por ROI (paralelo, robusto y controlado)
 - Clasificación multimodal
-
-Cada etapa trabaja en un hilo separado y se comunica por colas.
-Reduce drásticamente la latencia total.
 
 @author: Mario Rincón Sanz
 @version: 1.0
@@ -18,6 +15,7 @@ import cv2
 import mss
 import numpy as np
 import pytesseract
+import concurrent.futures
 import torch
 from PIL import Image
 from PyQt6.QtCore import QObject, pyqtSignal, pyqtSlot
@@ -30,8 +28,8 @@ from train.model import MultimodalFasterRCNN_EfficientB0
 import threading
 import queue
 
-# Tamaño de los buffers de pipeline
 QUEUE_SIZE = 2
+OCR_THREADS = 4  # Número de hilos OCR paralelo recomendados para la mayoría de CPUs
 
 class InferenceWorker(QObject):
     result_ready = pyqtSignal(object)
@@ -45,39 +43,36 @@ class InferenceWorker(QObject):
         self.cycle_count = 0
         self.start_time_global = time.perf_counter()
 
-        # Queues del pipeline
-        self.capture_queue    = queue.Queue(maxsize=QUEUE_SIZE)
-        self.detect_queue     = queue.Queue(maxsize=QUEUE_SIZE)
-        self.ocr_queue        = queue.Queue(maxsize=QUEUE_SIZE)
-        self.clf_queue        = queue.Queue(maxsize=QUEUE_SIZE)
+        self.capture_queue = queue.Queue(maxsize=QUEUE_SIZE)
+        self.detect_queue  = queue.Queue(maxsize=QUEUE_SIZE)
+        self.ocr_queue     = queue.Queue(maxsize=QUEUE_SIZE)
+        self.clf_queue     = queue.Queue(maxsize=QUEUE_SIZE)
 
-        # Threads por etapa
         self.threads = []
         self.stop_event = threading.Event()
 
-        # Lanzamos los workers de pipeline
-        self.threads.append(threading.Thread(target=self.capture_worker, daemon=True))
-        self.threads.append(threading.Thread(target=self.detect_worker, daemon=True))
-        self.threads.append(threading.Thread(target=self.ocr_worker, daemon=True))
-        self.threads.append(threading.Thread(target=self.clf_worker, daemon=True))
+        self.threads.append(threading.Thread(target=self.capture_worker, daemon=True, name="CaptureThread"))
+        self.threads.append(threading.Thread(target=self.detect_worker,  daemon=True, name="DetectThread"))
+        self.threads.append(threading.Thread(target=self.ocr_worker,     daemon=True, name="OCRThread"))
+        self.threads.append(threading.Thread(target=self.clf_worker,     daemon=True, name="ClfThread"))
         for th in self.threads:
+            print(f"[DEBUG] Lanzando hilo: {th.name}")
             th.start()
 
     @pyqtSlot()
     def run(self) -> None:
-        # Inicia una nueva captura, si está en ejecución
         if not self.running or self.stop_event.is_set():
+            print("[DEBUG] run() ignorado: no running o stop_event activo")
             return
-        # Lanzamos solo la etapa de captura (el resto funciona en cascada)
-        self.capture_queue.put(time.perf_counter())  # Podemos pasar un timestamp para métricas
+        print("[DEBUG] run() -> Añadiendo timestamp a capture_queue")
+        self.capture_queue.put(time.perf_counter())
+        print(f"[DEBUG] capture_queue size tras put: {self.capture_queue.qsize()}")
 
     def capture_worker(self):
-        """
-        Captura la pantalla y envía la imagen RGB al siguiente paso.
-        """
         while not self.stop_event.is_set():
             try:
                 _ = self.capture_queue.get(timeout=0.1)
+                print(f"[DEBUG][{threading.current_thread().name}] Obtenido item de capture_queue. Tamaño actual: {self.capture_queue.qsize()}")
             except queue.Empty:
                 continue
             t0 = time.perf_counter()
@@ -87,78 +82,90 @@ class InferenceWorker(QObject):
             frame = np.array(raw)[:, :, :3]
             pil_img = Image.fromarray(frame).convert("RGB")
             t_capture = (time.perf_counter() - t0) * 1000
-            # Paso a la etapa de detección
+            print(f"[DEBUG][{threading.current_thread().name}] Captura realizada. Frame shape: {frame.shape}")
             self.detect_queue.put((frame, pil_img, t_capture, time.perf_counter()))
+            print(f"[DEBUG][{threading.current_thread().name}] detect_queue size tras put: {self.detect_queue.qsize()}")
 
     def detect_worker(self):
-        """
-        Recibe imagen, ejecuta Faster R-CNN y pasa bounding boxes.
-        """
         while not self.stop_event.is_set():
             try:
                 frame, pil_img, t_capture, t0 = self.detect_queue.get(timeout=0.1)
+                print(f"[DEBUG][{threading.current_thread().name}] Obtenido item de detect_queue. Tamaño actual: {self.detect_queue.qsize()}")
             except queue.Empty:
                 continue
             t_det_start = time.perf_counter()
             with torch.no_grad():
                 detections = self.model.detector([to_tensor(pil_img).to(DEVICE)])[0]
             t_det = (time.perf_counter() - t_det_start) * 1000
-            # Pasamos todo a la etapa de OCR
+            print(f"[DEBUG][{threading.current_thread().name}] Detección completada. Num cajas: {len(detections['boxes'])}")
             self.ocr_queue.put((frame, pil_img, detections, t_capture, t_det, t0))
+            print(f"[DEBUG][{threading.current_thread().name}] ocr_queue size tras put: {self.ocr_queue.qsize()}")
 
     def ocr_worker(self):
         """
-        Recibe imagen, detecciones y hace OCR por cada ROI. 
+        Recibe imagen y detecciones, y hace OCR por cada ROI en paralelo (ThreadPool).
         """
+        def process_ocr(crop_bgr):
+            crop_pil = Image.fromarray(cv2.cvtColor(crop_bgr, cv2.COLOR_BGR2RGB))
+            crop_tensor = self.crop_transform(crop_pil)
+            t_ocr_s = time.perf_counter()
+            ocr_text = pytesseract.image_to_string(crop_pil, config='--oem 1 --psm 6').strip()
+            t_ocr_e = (time.perf_counter() - t_ocr_s) * 1000
+            return crop_tensor, ocr_text, t_ocr_e
+
         while not self.stop_event.is_set():
             try:
                 frame, pil_img, detections, t_capture, t_det, t0 = self.ocr_queue.get(timeout=0.1)
+                print(f"[DEBUG][{threading.current_thread().name}] Obtenido item de ocr_queue. Tamaño actual: {self.ocr_queue.qsize()}")
             except queue.Empty:
                 continue
-            t_ocr_total = 0
-            t_ocr_each = []
-            crops, texts, valid_boxes = [], [], []
+
             t_crop_start = time.perf_counter()
+            crops, texts, valid_boxes, t_ocr_each = [], [], [], []
+            crops_bgr = []
+
             for box in detections["boxes"].cpu():
                 x1, y1, x2, y2 = map(int, box.tolist())
                 crop = frame[y1:y2, x1:x2]
                 if min(crop.shape[:2]) < 5:
                     continue
-                crop_pil = Image.fromarray(cv2.cvtColor(crop, cv2.COLOR_BGR2RGB))
-                crops.append(self.crop_transform(crop_pil))
-                # OCR para cada recorte
-                t_ocr_s = time.perf_counter()
-                ocr_text = pytesseract.image_to_string(crop_pil, config='--oem 1 --psm 6').strip()
-                t_ocr_e = (time.perf_counter() - t_ocr_s) * 1000
-                t_ocr_each.append(t_ocr_e)
-                t_ocr_total += t_ocr_e
-                texts.append(ocr_text)
+                crops_bgr.append(crop)
                 valid_boxes.append((x1, y1, x2, y2))
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=OCR_THREADS) as executor:
+                results = list(executor.map(process_ocr, crops_bgr))
+                for crop_tensor, ocr_text, t_ocr_ms in results:
+                    crops.append(crop_tensor)
+                    texts.append(ocr_text)
+                    t_ocr_each.append(t_ocr_ms)
+
             t_crop = (time.perf_counter() - t_crop_start) * 1000
-            # Paso a la etapa de clasificación
+            t_ocr_total = sum(t_ocr_each)
+
+            print(f"[DEBUG][{threading.current_thread().name}] OCR paralelo completado. {len(crops)} crops procesados. Tiempo total OCR: {t_ocr_total:.1f} ms")
+
             self.clf_queue.put((
                 frame, pil_img, crops, texts, valid_boxes,
                 t_capture, t_det, t_crop, t_ocr_total, t_ocr_each, t0
             ))
+            print(f"[DEBUG][{threading.current_thread().name}] clf_queue size tras put: {self.clf_queue.qsize()}")
 
     def clf_worker(self):
-        """
-        Recibe crops + OCR y hace inferencia multimodal. Emite resultado a la interfaz.
-        """
         while not self.stop_event.is_set():
             try:
                 (frame, pil_img, crops, texts, valid_boxes,
                  t_capture, t_det, t_crop, t_ocr_total, t_ocr_each, t0) = self.clf_queue.get(timeout=0.1)
+                print(f"[DEBUG][{threading.current_thread().name}] Obtenido item de clf_queue. Tamaño actual: {self.clf_queue.qsize()}")
             except queue.Empty:
                 continue
 
             if not crops:
                 elapsed = (time.perf_counter() - t0) * 1000
+                print(f"[DEBUG][{threading.current_thread().name}] No crops detectados. Se emite resultado vacío.")
                 self._print_timing(t_capture, t_det, t_ocr_total, t_crop, 0, elapsed, len(valid_boxes))
                 self.result_ready.emit({'result': ["no_regions"], 'elapsed': elapsed})
                 continue
 
-            # Clasificación multimodal
             t_mm_start = time.perf_counter()
             outputs = self.model.mm_infer(crops, texts)
             pred_probs = torch.softmax(outputs, dim=1)
@@ -171,6 +178,7 @@ class InferenceWorker(QObject):
                     result.append((box, LABELS[label.item()], score.item(), text))
 
             elapsed = (time.perf_counter() - t0) * 1000
+            print(f"[DEBUG][{threading.current_thread().name}] Clasificación multimodal completada. Resultados: {len(result)}")
             self._print_timing(
                 t_capture, t_det, t_ocr_total, t_crop, t_mm, elapsed, len(valid_boxes), t_ocr_each
             )
@@ -196,11 +204,7 @@ class InferenceWorker(QObject):
         print(f"  FPS efectivo:       {fps:6.2f}")
 
     def stop(self):
-        """
-        Señal de parada para cerrar todos los threads de forma segura.
-        """
         self.stop_event.set()
-        # Vacía todas las colas para evitar deadlock al cerrar
         for q in [self.capture_queue, self.detect_queue, self.ocr_queue, self.clf_queue]:
             try:
                 while not q.empty():
@@ -209,4 +213,5 @@ class InferenceWorker(QObject):
                 pass
         for th in self.threads:
             if th.is_alive():
+                print(f"[DEBUG] Esperando cierre de hilo: {th.name}")
                 th.join(timeout=1)
