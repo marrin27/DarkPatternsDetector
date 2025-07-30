@@ -109,14 +109,18 @@ python main.py
 
 ### 🧑‍💻 Cómo funciona internamente
 
+El `InferenceWorker` organiza el procesamiento en un **pipeline por etapas** para
+aprovechar mejor recursos y facilitar futuras optimizaciones:
+
 1. **Captura** → `mss` entrega un `numpy.ndarray` (BGR).
 2. **OCR** → `pytesseract.image_to_data` produce bounding-boxes y texto.
-3. **Detector base** (`Faster-RCNN`) encuentra componentes de interfaz.
-4. **Multimodal head** concatena **imagen recortada** + **texto OCR** y clasifica.
-5. Filtra por `CONFIDENCE_THRESHOLD`, mapea a nombre en `LABELS`.
-6. En la UI se dibuja un `DetectionBox` (QGraphicsRectItem) con tooltip.
-7. Cada resultado `(pil_img, detections)` se almacena para el informe.
-8. Al pulsar PDF → `generar_pdf_informe` renderiza un documento con capturas y resumen.
+3. **Detección base** (`Faster-RCNN`).
+4. **Recorte y asociación** de cada ROI con texto extraído.
+5. **Clasificación multimodal** combina imagen y texto.
+6. Filtra por `CONFIDENCE_THRESHOLD`, mapea a nombre en `LABELS`.
+7. En la UI se dibuja un `DetectionBox` (QGraphicsRectItem) con tooltip.
+8. Cada resultado `(pil_img, detections)` se almacena para el informe.
+9. Al pulsar PDF → `generar_pdf_informe` renderiza un documento con capturas y resumen.
 
 ---
 
