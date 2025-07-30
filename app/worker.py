@@ -10,7 +10,8 @@ Pipeline paralelo con 4 etapas usando queue.Queue + threading.Thread:
 """
 
 from __future__ import annotations
-import time
+from typing import List, Tuple
+
 import cv2
 import mss
 import numpy as np
@@ -32,6 +33,8 @@ QUEUE_SIZE = 2
 OCR_THREADS = 4  # Número de hilos OCR paralelo recomendados para la mayoría de CPUs
 
 class InferenceWorker(QObject):
+    """Ejecuta el bucle de inferencia dentro de su propio QThread."""
+    # Emite un Tuple[pil_img, detections] o ["no_regions"] si no hay resultados
     result_ready = pyqtSignal(object)
 
     def __init__(self, model: MultimodalFasterRCNN_EfficientB0, interval_ms: int = 350) -> None:
@@ -39,6 +42,7 @@ class InferenceWorker(QObject):
         self.model = model
         self.interval_ms = interval_ms
         self.running = True
+        # Transformación base para crops de ROI
         self.crop_transform = Compose([Resize((224, 224)), ToTensor()])
         self.cycle_count = 0
         self.start_time_global = time.perf_counter()
@@ -64,154 +68,77 @@ class InferenceWorker(QObject):
         if not self.running or self.stop_event.is_set():
             print("[DEBUG] run() ignorado: no running o stop_event activo")
             return
-        print("[DEBUG] run() -> Añadiendo timestamp a capture_queue")
-        self.capture_queue.put(time.perf_counter())
-        print(f"[DEBUG] capture_queue size tras put: {self.capture_queue.qsize()}")
 
-    def capture_worker(self):
-        while not self.stop_event.is_set():
-            try:
-                _ = self.capture_queue.get(timeout=0.1)
-                print(f"[DEBUG][{threading.current_thread().name}] Obtenido item de capture_queue. Tamaño actual: {self.capture_queue.qsize()}")
-            except queue.Empty:
+        # Paso 1: captura de pantalla
+        pil_img, frame = self._grab_screen()
+
+        # Paso 2: OCR para obtener texto en UI
+        ocr_regions = self._extract_ocr_regions(frame)
+
+        # Paso 3: detección de posibles elementos de interés
+        detections = self._run_detector(pil_img)
+
+        # Paso 4: recorte de regiones y asociación con texto
+        valid_boxes, crops, texts = self._prepare_region_crops(frame, detections, ocr_regions)
+        if not crops:
+            self.result_ready.emit(["no_regions"])
+            return
+
+        # Paso 5: clasificación multimodal de cada ROI
+        pred_labels, scores = self._classify_regions(crops, texts)
+
+        # Paso 6: filtrado y empaquetado de resultados
+        result = self._build_results(valid_boxes, pred_labels, scores, texts)
+
+        self.result_ready.emit(["no_regions"] if not result else (pil_img, result))
+
+    # ------------------------ Helpers internas ------------------------
+    def _grab_screen(self) -> Tuple[Image.Image, np.ndarray]:
+        with mss.mss() as sct:
+            monitor = sct.monitors[1]
+            raw = sct.grab(monitor)
+        frame = np.array(raw)[:, :, :3]                      # BGRA → BGR
+        pil_img = Image.fromarray(frame).convert("RGB")
+        return pil_img, frame
+
+    def _extract_ocr_regions(self, frame: np.ndarray):
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        data = pytesseract.image_to_data(gray, output_type=pytesseract.Output.DICT,
+                                         config='--oem 3 --psm 6')
+        return [((l, t, l + w, t + h), txt.strip())
+                for l, t, w, h, txt in zip(data["left"], data["top"],
+                                           data["width"], data["height"],
+                                           data["text"]) if txt.strip()]
+
+    def _prepare_region_crops(self, frame, detections, ocr_regions):
+        crops, texts, valid_boxes = [], [], []
+        for box in detections["boxes"].cpu():
+            x1, y1, x2, y2 = map(int, box.tolist())
+            crop = frame[y1:y2, x1:x2]
+            if min(crop.shape[:2]) < 5:       # descartar regiones diminutas
                 continue
-            t0 = time.perf_counter()
-            with mss.mss() as sct:
-                monitor = sct.monitors[1]
-                raw = sct.grab(monitor)
-            frame = np.array(raw)[:, :, :3]
-            pil_img = Image.fromarray(frame).convert("RGB")
-            t_capture = (time.perf_counter() - t0) * 1000
-            print(f"[DEBUG][{threading.current_thread().name}] Captura realizada. Frame shape: {frame.shape}")
-            self.detect_queue.put((frame, pil_img, t_capture, time.perf_counter()))
-            print(f"[DEBUG][{threading.current_thread().name}] detect_queue size tras put: {self.detect_queue.qsize()}")
+            crops.append(self.crop_transform(Image.fromarray(cv2.cvtColor(crop, cv2.COLOR_BGR2RGB))))
+            texts.append(" ".join(t for (ox1, oy1, ox2, oy2), t in ocr_regions
+                                  if ox1 >= x1 and oy1 >= y1 and ox2 <= x2 and oy2 <= y2))
+            valid_boxes.append((x1, y1, x2, y2))
+        return valid_boxes, crops, texts
 
-    def detect_worker(self):
-        while not self.stop_event.is_set():
-            try:
-                frame, pil_img, t_capture, t0 = self.detect_queue.get(timeout=0.1)
-                print(f"[DEBUG][{threading.current_thread().name}] Obtenido item de detect_queue. Tamaño actual: {self.detect_queue.qsize()}")
-            except queue.Empty:
-                continue
-            t_det_start = time.perf_counter()
-            with torch.no_grad():
-                detections = self.model.detector([to_tensor(pil_img).to(DEVICE)])[0]
-            t_det = (time.perf_counter() - t_det_start) * 1000
-            print(f"[DEBUG][{threading.current_thread().name}] Detección completada. Num cajas: {len(detections['boxes'])}")
-            self.ocr_queue.put((frame, pil_img, detections, t_capture, t_det, t0))
-            print(f"[DEBUG][{threading.current_thread().name}] ocr_queue size tras put: {self.ocr_queue.qsize()}")
+    def _run_detector(self, pil_img: Image.Image):
+        """Ejecuta el detector base del modelo."""
+        with torch.no_grad():
+            return self.model.detector([to_tensor(pil_img).to(DEVICE)])[0]
 
-    def ocr_worker(self):
-        """
-        Recibe imagen y detecciones, y hace OCR por cada ROI en paralelo (ThreadPool).
-        """
-        def process_ocr(crop_bgr):
-            crop_pil = Image.fromarray(cv2.cvtColor(crop_bgr, cv2.COLOR_BGR2RGB))
-            crop_tensor = self.crop_transform(crop_pil)
-            t_ocr_s = time.perf_counter()
-            ocr_text = pytesseract.image_to_string(crop_pil, config='--oem 1 --psm 6').strip()
-            t_ocr_e = (time.perf_counter() - t_ocr_s) * 1000
-            return crop_tensor, ocr_text, t_ocr_e
+    def _classify_regions(self, crops: List[torch.Tensor], texts: List[str]):
+        """Clasifica cada región combinando imagen y texto."""
+        outputs = self.model.mm_infer(crops, texts)
+        probs = torch.softmax(outputs, dim=1)
+        scores, pred_labels = torch.max(probs, dim=1)
+        return pred_labels, scores
 
-        while not self.stop_event.is_set():
-            try:
-                frame, pil_img, detections, t_capture, t_det, t0 = self.ocr_queue.get(timeout=0.1)
-                print(f"[DEBUG][{threading.current_thread().name}] Obtenido item de ocr_queue. Tamaño actual: {self.ocr_queue.qsize()}")
-            except queue.Empty:
-                continue
-
-            t_crop_start = time.perf_counter()
-            crops, texts, valid_boxes, t_ocr_each = [], [], [], []
-            crops_bgr = []
-
-            for box in detections["boxes"].cpu():
-                x1, y1, x2, y2 = map(int, box.tolist())
-                crop = frame[y1:y2, x1:x2]
-                if min(crop.shape[:2]) < 5:
-                    continue
-                crops_bgr.append(crop)
-                valid_boxes.append((x1, y1, x2, y2))
-
-            with concurrent.futures.ThreadPoolExecutor(max_workers=OCR_THREADS) as executor:
-                results = list(executor.map(process_ocr, crops_bgr))
-                for crop_tensor, ocr_text, t_ocr_ms in results:
-                    crops.append(crop_tensor)
-                    texts.append(ocr_text)
-                    t_ocr_each.append(t_ocr_ms)
-
-            t_crop = (time.perf_counter() - t_crop_start) * 1000
-            t_ocr_total = sum(t_ocr_each)
-
-            print(f"[DEBUG][{threading.current_thread().name}] OCR paralelo completado. {len(crops)} crops procesados. Tiempo total OCR: {t_ocr_total:.1f} ms")
-
-            self.clf_queue.put((
-                frame, pil_img, crops, texts, valid_boxes,
-                t_capture, t_det, t_crop, t_ocr_total, t_ocr_each, t0
-            ))
-            print(f"[DEBUG][{threading.current_thread().name}] clf_queue size tras put: {self.clf_queue.qsize()}")
-
-    def clf_worker(self):
-        while not self.stop_event.is_set():
-            try:
-                (frame, pil_img, crops, texts, valid_boxes,
-                 t_capture, t_det, t_crop, t_ocr_total, t_ocr_each, t0) = self.clf_queue.get(timeout=0.1)
-                print(f"[DEBUG][{threading.current_thread().name}] Obtenido item de clf_queue. Tamaño actual: {self.clf_queue.qsize()}")
-            except queue.Empty:
-                continue
-
-            if not crops:
-                elapsed = (time.perf_counter() - t0) * 1000
-                print(f"[DEBUG][{threading.current_thread().name}] No crops detectados. Se emite resultado vacío.")
-                self._print_timing(t_capture, t_det, t_ocr_total, t_crop, 0, elapsed, len(valid_boxes))
-                self.result_ready.emit({'result': ["no_regions"], 'elapsed': elapsed})
-                continue
-
-            t_mm_start = time.perf_counter()
-            outputs = self.model.mm_infer(crops, texts)
-            pred_probs = torch.softmax(outputs, dim=1)
-            scores, pred_labels = torch.max(pred_probs, dim=1)
-            t_mm = (time.perf_counter() - t_mm_start) * 1000
-
-            result = []
-            for box, label, score, text in zip(valid_boxes, pred_labels, scores, texts):
-                if score.item() >= CONFIDENCE_THRESHOLD and label.item() < 15:
-                    result.append((box, LABELS[label.item()], score.item(), text))
-
-            elapsed = (time.perf_counter() - t0) * 1000
-            print(f"[DEBUG][{threading.current_thread().name}] Clasificación multimodal completada. Resultados: {len(result)}")
-            self._print_timing(
-                t_capture, t_det, t_ocr_total, t_crop, t_mm, elapsed, len(valid_boxes), t_ocr_each
-            )
-
-            self.result_ready.emit({
-                'result': ["no_regions"] if not result else (pil_img, result),
-                'elapsed': elapsed
-            })
-
-    def _print_timing(self, t_capture, t_det, t_ocr_total, t_crop, t_mm, elapsed, n_boxes, t_ocr_each=None):
-        self.cycle_count += 1
-        dt_global = time.perf_counter() - self.start_time_global
-        fps = self.cycle_count / dt_global if dt_global > 0 else 0
-        print("="*40)
-        print(f"Ciclo {self.cycle_count:4d} | Cajas detectadas: {n_boxes}")
-        print(f"  Captura pantalla:   {t_capture:6.1f} ms")
-        print(f"  Detección visual:   {t_det:6.1f} ms")
-        print(f"  Extracción+OCR:     {t_crop:6.1f} ms (solo OCR: {t_ocr_total:6.1f} ms)")
-        if t_ocr_each is not None and len(t_ocr_each) > 0:
-            print(f"    OCR por caja:     " + "  ".join([f"{t:.1f}ms" for t in t_ocr_each]))
-        print(f"  Multimodal/CLF:     {t_mm:6.1f} ms")
-        print(f"  Total ciclo:        {elapsed:6.1f} ms")
-        print(f"  FPS efectivo:       {fps:6.2f}")
-
-    def stop(self):
-        self.stop_event.set()
-        for q in [self.capture_queue, self.detect_queue, self.ocr_queue, self.clf_queue]:
-            try:
-                while not q.empty():
-                    q.get_nowait()
-            except Exception:
-                pass
-        for th in self.threads:
-            if th.is_alive():
-                print(f"[DEBUG] Esperando cierre de hilo: {th.name}")
-                th.join(timeout=1)
+    def _build_results(self, valid_boxes, pred_labels, scores, texts):
+        """Convierte los índices en nombres de clase y filtra por confianza."""
+        result = []
+        for box, label, score, text in zip(valid_boxes, pred_labels, scores, texts):
+            if score.item() >= CONFIDENCE_THRESHOLD and label.item() < 13:
+                result.append((box, LABELS[label.item()], score.item(), text))
+        return result
