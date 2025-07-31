@@ -1,8 +1,12 @@
-# Ignorar todos los archivos ZIP
+# Modelos y datos pesados
+*.pth
+*.pt
+*.h5
+*.ckpt
 *.zip
-
-# Ignorar la configuración local de VS Code
-.vscode/
-
-# Ignorar los byte-code caches de Python
-__pycache__/
+*.tar.gz
+*.jpg
+*.png
+*.mp4
+*.json
+/data/

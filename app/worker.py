@@ -11,7 +11,7 @@ Pipeline paralelo con 4 etapas usando queue.Queue + threading.Thread:
 
 from __future__ import annotations
 from typing import List, Tuple
-
+import time
 import cv2
 import mss
 import numpy as np
