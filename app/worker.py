@@ -4,6 +4,9 @@ Se aísla de la UI para que pueda evolucionar (batch-size, FPS, etc.) sin tocar 
 """
 from __future__ import annotations
 from typing import List, Tuple
+from threading import Thread
+from queue import Queue, Empty, Full
+import time
 
 import cv2
 import mss
@@ -31,34 +34,29 @@ class InferenceWorker(QObject):
         # Transformación base para crops de ROI
         self.crop_transform = Compose([Resize((224, 224)), ToTensor()])
 
+        # Queues para pipeline (captura -> OCR -> inferencia)
+        self._capture_queue: Queue = Queue(maxsize=1)
+        self._ocr_queue: Queue = Queue(maxsize=1)
+
+        # Hilos de procesamiento por etapas
+        self._ocr_thread = Thread(target=self._ocr_loop, daemon=True)
+        self._infer_thread = Thread(target=self._infer_loop, daemon=True)
+        self._ocr_thread.start()
+        self._infer_thread.start()
+
     # ---------- MÉTODO PRINCIPAL (se conecta al QTimer) ----------
     @pyqtSlot()
     def run(self) -> None:
+        """Captura la pantalla y la envía al pipeline."""
         if not self.running:
             return
 
-        # Paso 1: captura de pantalla
         pil_img, frame = self._grab_screen()
-
-        # Paso 2: OCR para obtener texto en UI
-        ocr_regions = self._extract_ocr_regions(frame)
-
-        # Paso 3: detección de posibles elementos de interés
-        detections = self._run_detector(pil_img)
-
-        # Paso 4: recorte de regiones y asociación con texto
-        valid_boxes, crops, texts = self._prepare_region_crops(frame, detections, ocr_regions)
-        if not crops:
-            self.result_ready.emit(["no_regions"])
-            return
-
-        # Paso 5: clasificación multimodal de cada ROI
-        pred_labels, scores = self._classify_regions(crops, texts)
-
-        # Paso 6: filtrado y empaquetado de resultados
-        result = self._build_results(valid_boxes, pred_labels, scores, texts)
-
-        self.result_ready.emit(["no_regions"] if not result else (pil_img, result))
+        try:
+            self._capture_queue.put_nowait((pil_img, frame))
+        except Full:
+            # Si la cola está llena descartamos la captura para mantener el ritmo
+            pass
 
     # ------------------------ Helpers internas ------------------------
     def _grab_screen(self) -> Tuple[Image.Image, np.ndarray]:
@@ -110,3 +108,38 @@ class InferenceWorker(QObject):
             if score.item() >= CONFIDENCE_THRESHOLD and label.item() < 13:
                 result.append((box, LABELS[label.item()], score.item(), text))
         return result
+
+    # -------------------------- Loops de pipeline --------------------------
+    def _ocr_loop(self):
+        """Extrae texto de las capturas y las pasa a la etapa de inferencia."""
+        while True:
+            if not self.running:
+                time.sleep(0.05)
+                continue
+            try:
+                pil_img, frame = self._capture_queue.get(timeout=0.1)
+            except Empty:
+                continue
+            ocr_regions = self._extract_ocr_regions(frame)
+            self._ocr_queue.put((pil_img, frame, ocr_regions))
+
+    def _infer_loop(self):
+        """Realiza detección y clasificación multimodal."""
+        while True:
+            if not self.running:
+                time.sleep(0.05)
+                continue
+            try:
+                pil_img, frame, ocr_regions = self._ocr_queue.get(timeout=0.1)
+            except Empty:
+                continue
+
+            detections = self._run_detector(pil_img)
+            valid_boxes, crops, texts = self._prepare_region_crops(frame, detections, ocr_regions)
+            if not crops:
+                self.result_ready.emit(["no_regions"])
+                continue
+
+            pred_labels, scores = self._classify_regions(crops, texts)
+            result = self._build_results(valid_boxes, pred_labels, scores, texts)
+            self.result_ready.emit(["no_regions"] if not result else (pil_img, result))
