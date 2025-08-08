@@ -1,14 +1,10 @@
 from __future__ import annotations
 import datetime
 import torch
-from PyQt6.QtCore import (
-    Qt, QTimer, QThread, QPointF, QRectF, QRect
-)
-from PyQt6.QtGui  import (
-    QBrush, QColor, QIcon, QPainter, QPen, QPolygonF
-)
-from PyQt6.QtWidgets import (QMessageBox,
-    QApplication, QGraphicsView, QGraphicsScene, QGraphicsRectItem,
+from PyQt6.QtCore import Qt, QTimer, QThread, QPointF, QRectF, QRect
+from PyQt6.QtGui  import QBrush, QColor, QIcon, QPainter, QPen, QPolygonF
+from PyQt6.QtWidgets import (
+    QMessageBox, QApplication, QGraphicsView, QGraphicsScene, QGraphicsRectItem,
     QGraphicsPolygonItem, QGraphicsProxyWidget, QFrame, QLabel, QPushButton,
     QFileDialog
 )
@@ -19,8 +15,20 @@ from .gui_components import DetectionBox, DraggableMenu, CustomTooltip
 from utils.pdf_report import generar_pdf_informe
 from train.model      import MultimodalFasterRCNN_EfficientB0
 
-class OverlayGraphicsView(QGraphicsView):
+# ====== CONSTANTES DE ESTILO Y COLOR PARA CONSISTENCIA VISUAL ======
+MENU_COLOR       = QColor(34, 113, 179, 150)
+MENU_COLOR_HOVER = QColor(34, 113, 179, 200)
+BORDER_COLOR     = QColor(255, 0, 0)
+BORDER_WIDTH     = 3
+BUTTON_ICON_SIZE = 24
+MENU_WIDTH       = 485
+MENU_HEIGHT      = 32
 
+class OverlayGraphicsView(QGraphicsView):
+    """
+    Vista gráfica principal para overlay y controles del sistema dark patterns.
+    Diseño consistente, código robusto y preparado para expansión.
+    """
     def __init__(self):
         super().__init__()
         self._init_view_properties()
@@ -33,40 +41,31 @@ class OverlayGraphicsView(QGraphicsView):
         self.boxes = []
         self.running = False
         self.current_status = None
-        self.last_detections = None  # NUEVO: para evitar repintados inútiles
-        self.tooltip = CustomTooltip(parent=None)  # Widget flotante, independiente
-
-        # FACTOR DE ESCALA DPI DEL MONITOR PRINCIPAL
-        screen = QApplication.primaryScreen()
-        
-
-        print(f"Screen geometry: {screen.geometry().width()}x{screen.geometry().height()}")
-        print(f"Physical DPI: {screen.physicalDotsPerInchX()} / Logical DPI: {screen.logicalDotsPerInchX()}")
-        print(f"Viewport size: {self.viewport().width()} x {self.viewport().height()}")
+        self.last_detections = None
+        self.tooltip = CustomTooltip(parent=None)
 
         self.init_menu()
         self.load_model()
 
+    # ---------- Inicialización de propiedades del QGraphicsView ----------
     def _init_view_properties(self):
         self.setInteractive(True)
-        self.setWindowFlags(Qt.WindowType.FramelessWindowHint |
-                            Qt.WindowType.WindowStaysOnTopHint)
+        self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.viewport().setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setStyleSheet("QGraphicsView { background: transparent; }")
         self.setFrameShape(QFrame.Shape.NoFrame)
         self.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         self.setRenderHint(QPainter.RenderHint.Antialiasing)
-        self.setViewportUpdateMode(QGraphicsView.ViewportUpdateMode.SmartViewportUpdate)  # Mejor que FullViewportUpdate
+        self.setViewportUpdateMode(QGraphicsView.ViewportUpdateMode.SmartViewportUpdate)
         self.setMouseTracking(True)
 
+    # ---------- Inicialización de la escena y fondo ----------
     def _init_scene(self):
         self.scene = QGraphicsScene(self)
         self.setScene(self.scene)
-        # Fondo explícitamente transparente
         self.setBackgroundBrush(QBrush(Qt.GlobalColor.transparent))
         self.scene.setBackgroundBrush(QBrush(Qt.GlobalColor.transparent))
-        # Muestra la ventana fullscreen y después ajusta el tamaño de la escena
         QTimer.singleShot(15, self._show_and_fix_scene)
 
     def _show_and_fix_scene(self):
@@ -74,29 +73,28 @@ class OverlayGraphicsView(QGraphicsView):
         screen_geo = QApplication.primaryScreen().geometry()
         self.setSceneRect(QRectF(screen_geo))
         self.scene.setSceneRect(QRectF(screen_geo))
-        print(f"[DEBUG] Scene rect set to {self.scene.width()} x {self.scene.height()}")
-        self.init_border()  # <--- AHORA AQUÍ, no antes
-        print("Qt scene rect:", self.sceneRect())
-        print("Qt screen geometry:", QApplication.primaryScreen().geometry())
+        self.init_border()
 
+    # ---------- Borde rojo de depuración ----------
     def init_border(self):
         rect = QGraphicsRectItem(self.sceneRect())
-        rect.setPen(QPen(QColor(255, 0, 0), 3))
+        rect.setPen(QPen(BORDER_COLOR, BORDER_WIDTH))
         rect.setBrush(Qt.GlobalColor.transparent)
         rect.setZValue(200)
         self.scene.addItem(rect)
 
+    # ---------- Menú superior trapezoidal y controles ----------
     def init_menu(self):
-        width, height = 485, 32
+        width, height = MENU_WIDTH, MENU_HEIGHT
         x_center = (QApplication.primaryScreen().geometry().width() - width) // 2
         self._create_menu_polygon(width, height, x_center)
         self._create_menu_widget(width, height, x_center)
 
     def menu_polygon_hover_enter(self, event):
-        self.menu_polygon.setBrush(QBrush(QColor(34, 113, 179, 200)))
+        self.menu_polygon.setBrush(QBrush(MENU_COLOR_HOVER))
 
     def menu_polygon_hover_leave(self, event):
-        self.menu_polygon.setBrush(QBrush(QColor(34, 113, 179, 150)))
+        self.menu_polygon.setBrush(QBrush(MENU_COLOR))
 
     def _create_menu_polygon(self, width, height, x_center):
         polygon = QPolygonF([
@@ -104,7 +102,7 @@ class OverlayGraphicsView(QGraphicsView):
             QPointF(width - 20, height), QPointF(20, height)
         ])
         self.menu_polygon = QGraphicsPolygonItem(polygon)
-        self.menu_polygon.setBrush(QBrush(QColor(34, 113, 179, 150)))
+        self.menu_polygon.setBrush(QBrush(MENU_COLOR))
         self.menu_polygon.setZValue(0)
         self.menu_polygon.setPos(x_center, 0)
         self.menu_polygon.setAcceptHoverEvents(True)
@@ -117,6 +115,8 @@ class OverlayGraphicsView(QGraphicsView):
     def _create_menu_widget(self, width, height, x_center):
         self.menu_widget = DraggableMenu(width, height, self)
         self.menu_widget.setStyleSheet("background-color: transparent;")
+
+        # --- Iconos qtawesome ---
         self.icon_play        = self.qta.icon('fa5s.play',        color='white')
         self.icon_pause       = self.qta.icon('fa5s.pause',       color='white')
         self.icon_pdf_enabled = self.qta.icon('fa5s.file-pdf',    color='white')
@@ -129,31 +129,25 @@ class OverlayGraphicsView(QGraphicsView):
         QPushButton:disabled{color:rgba(180,180,180,160);background:rgba(100,100,100,30);}
         """
 
-        self.report_button = self._create_button(
-            self.menu_widget, self.icon_pdf_disabled, "Generar informe PDF",
-            330, button_style, self.exportar_informe
-        )
+        # --- Botones ---
+        self.report_button = self._create_button(self.menu_widget, self.icon_pdf_disabled, "Generar informe PDF",
+                                                 330, button_style, self.exportar_informe)
         self.report_button.setEnabled(False)
         self.report_button.setToolTip("Genera un informe PDF con las detecciones realizadas.")
 
-        self.toggle_button = self._create_button(
-            self.menu_widget, self.qta.icon('fa5s.angle-up', color='white'),
-            "Ocultar menú", 365, button_style, self.hide_menu
-        )
+        self.toggle_button = self._create_button(self.menu_widget, self.qta.icon('fa5s.angle-up', color='white'),
+                                                 "Ocultar menú", 365, button_style, self.hide_menu)
         self.toggle_button.setToolTip("Oculta el menú superior. Haz clic en la barra azul para mostrarlo de nuevo.")
 
-        self.pause_button = self._create_button(
-            self.menu_widget, self.icon_play,
-            "Pausar/Reanudar la detección", 400, button_style, self.toggle_detection
-        )
+        self.pause_button = self._create_button(self.menu_widget, self.icon_play,
+                                                "Pausar/Reanudar la detección", 400, button_style, self.toggle_detection)
         self.pause_button.setToolTip("Pausa o reanuda la detección automática de patrones oscuros.")
 
-        self.close_button = self._create_button(
-            self.menu_widget, self.qta.icon('fa5s.times', color='white'),
-            "Cerrar aplicación", 435, button_style, QApplication.quit
-        )
+        self.close_button = self._create_button(self.menu_widget, self.qta.icon('fa5s.times', color='white'),
+                                                "Cerrar aplicación", 435, button_style, QApplication.quit)
         self.close_button.setToolTip("Cierra la aplicación.")
 
+        # --- Estado ---
         self.status_label = QLabel(DetectionStatus.PAUSED.value, self.menu_widget)
         self.status_label.setGeometry(10, 4, 310, 24)
         self.status_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -169,8 +163,8 @@ class OverlayGraphicsView(QGraphicsView):
 
     def _create_button(self, parent, icon, tooltip, x_pos, style, callback):
         btn = QPushButton(parent)
-        btn.setIcon(QIcon(icon.pixmap(24, 24)))
-        btn.setToolTip(tooltip)  # El tooltip por defecto, pero lo puedes sobreescribir abajo
+        btn.setIcon(QIcon(icon.pixmap(BUTTON_ICON_SIZE, BUTTON_ICON_SIZE)))
+        btn.setToolTip(tooltip)
         btn.setGeometry(x_pos, 4, 30, 24)
         btn.setStyleSheet(style)
         btn.clicked.connect(callback)
@@ -187,6 +181,7 @@ class OverlayGraphicsView(QGraphicsView):
         self.menu_polygon.setPos(self.menu_proxy.pos())
         self.menu_polygon.setToolTip("")
 
+    # ----------------- Estado e interacción general -----------------
     def update_status(self, text):
         mensajes_permitidos = [
             DetectionStatus.REPORT_GENERATING.value,
@@ -194,14 +189,14 @@ class OverlayGraphicsView(QGraphicsView):
             DetectionStatus.REPORT_CANCELLED.value,
         ]
         if not self.running:
-            if (text != DetectionStatus.PAUSED.value and
-                text not in mensajes_permitidos):
+            if (text != DetectionStatus.PAUSED.value and text not in mensajes_permitidos):
                 return
         if text != self.current_status:
             self.status_label.setText(text)
             self.current_status = text
 
     def show_detection_tooltip(self, box, _cursor_pos=None):
+        # Muestra el tooltip informativo sobre la caja detectada (hover)
         label_id = next((k for k, v in LABELS.items() if v == box.label), None)
         desc = LABEL_DESCRIPTIONS.get(label_id, "Sin descripción disponible.")
         html = f"""
@@ -209,7 +204,6 @@ class OverlayGraphicsView(QGraphicsView):
         <span>Confianza: {100 * box.confidence:.0f}%</span>
         <p>{desc}</p>
         """
-        # Calcula la posición global de la DetectionBox
         box_rect = box.sceneBoundingRect()
         view_pos = self.viewport().mapToGlobal(self.mapFromScene(box_rect.topLeft()))
         prefer_rect = QRect(
@@ -234,7 +228,7 @@ class OverlayGraphicsView(QGraphicsView):
             for box in self.boxes:
                 box.set_hover(False)
         super().mouseMoveEvent(event)
-    
+
     def toggle_detection(self):
         if self.running:
             self.running = False
@@ -246,7 +240,7 @@ class OverlayGraphicsView(QGraphicsView):
             self.worker.running = True
             self.update_status(DetectionStatus.THINKING.value)
         icon = self.icon_pause if self.running else self.icon_play
-        self.pause_button.setIcon(QIcon(icon.pixmap(24, 24)))
+        self.pause_button.setIcon(QIcon(icon.pixmap(BUTTON_ICON_SIZE, BUTTON_ICON_SIZE)))
 
     def clear_overlay(self):
         for box in self.boxes:
@@ -255,8 +249,9 @@ class OverlayGraphicsView(QGraphicsView):
         self.boxes.clear()
         DetectionBox.all_boxes.clear()
         self.last_detections = None
-        self.hide_detection_tooltip()  # <-- Asegura que se oculta siempre al limpiar
+        self.hide_detection_tooltip()
 
+    # ----------------- Carga del modelo y worker thread -----------------
     def load_model(self):
         self.model = MultimodalFasterRCNN_EfficientB0(num_classes=15).to(DEVICE)
         checkpoint = torch.load("model.pth", map_location=DEVICE)
@@ -272,10 +267,11 @@ class OverlayGraphicsView(QGraphicsView):
 
     def worker_loop(self):
         self.worker_timer = QTimer()
-        self.worker_timer.setInterval(350)  # Intervalo inicial
+        self.worker_timer.setInterval(350)
         self.worker_timer.timeout.connect(self.worker.run)
         self.worker_timer.start()
 
+    # ----------------- Manejo de resultados -----------------
     def on_detections_ready(self, data):
         min_interval = 100
         max_interval = 2000
@@ -283,7 +279,6 @@ class OverlayGraphicsView(QGraphicsView):
         intervalo_nuevo = int(max(min_interval, min(max_interval, elapsed + 20)))
         try:
             self.worker_timer.setInterval(intervalo_nuevo)
-            print(f"[INFO] Nuevo intervalo de ciclo ajustado a: {intervalo_nuevo} ms")
         except Exception as e:
             print(f"Error ajustando intervalo de worker: {e}")
 
@@ -306,10 +301,9 @@ class OverlayGraphicsView(QGraphicsView):
         self.clear_overlay()
         self.informe_data.append((pil_img.copy(), detecciones.copy()))
 
-        # ------ Aquí: cálculo del factor de escala geométrico REAL ------
+        # -------- Escalado correcto para overlay de cajas --------
         scale_x = pil_img.size[0] / self.scene.width()
         scale_y = pil_img.size[1] / self.scene.height()
-        print(f"[DEBUG] Corrección de escala geométrica: x={scale_x} y={scale_y}")
 
         for priority, ((x1, y1, x2, y2), label, conf, text) in enumerate(detecciones[::-1]):
             x1_corr = x1 / scale_x
@@ -320,11 +314,11 @@ class OverlayGraphicsView(QGraphicsView):
             box.setZValue(priority)
             self.scene.addItem(box)
             self.boxes.append(box)
-        # ----------------------------------------------------------------
 
         self.enable_report_button()
         self.update_status_wait(DetectionStatus.DETECTED.value)
 
+    # ----------------- Exportación de informe PDF -----------------
     def exportar_informe(self):
         filepath, _ = QFileDialog.getSaveFileName(
             self, "Guardar informe PDF",
@@ -334,7 +328,6 @@ class OverlayGraphicsView(QGraphicsView):
         if not filepath:
             self.update_status_special(DetectionStatus.REPORT_CANCELLED.value)
             return
-
 
         self.update_status(DetectionStatus.REPORT_GENERATING.value)
         try:
@@ -356,16 +349,15 @@ class OverlayGraphicsView(QGraphicsView):
                 f"Ha ocurrido un error al guardar el PDF:\n\n{e}"
             )
 
+    # ----------------- Estados temporizados -----------------
     def update_status_wait(self, status, wait_time=None):
-        # Personalizamos el tiempo de espera para cada estado
         if status == DetectionStatus.DETECTED.value:
-            wait_time = 2000  # 2 segundos
+            wait_time = 2000
         elif status == DetectionStatus.NO_REGIONS.value:
-            wait_time = 2000  # 2 segundos
+            wait_time = 2000
         else:
             if wait_time is None:
-                wait_time = 1000  # Por defecto
-
+                wait_time = 1000
         self.update_status(status)
         QTimer.singleShot(
             wait_time,
@@ -373,15 +365,13 @@ class OverlayGraphicsView(QGraphicsView):
         )
 
     def update_status_special(self, text, delay=None):
-        # Personalizamos el tiempo de espera para los informes PDF
         if text == DetectionStatus.REPORT_READY.value:
-            delay = 1000  # 1 segundo
+            delay = 1000
         elif text == DetectionStatus.REPORT_CANCELLED.value:
-            delay = 1000  # 1 segundo
+            delay = 1000
         else:
             if delay is None:
-                delay = 2000  # Por defecto
-
+                delay = 2000
         self.update_status(text)
         QTimer.singleShot(
             delay,
@@ -390,10 +380,9 @@ class OverlayGraphicsView(QGraphicsView):
 
     def enable_report_button(self):
         self.report_button.setEnabled(True)
-        self.report_button.setIcon(QIcon(self.icon_pdf_enabled.pixmap(24, 24)))
+        self.report_button.setIcon(QIcon(self.icon_pdf_enabled.pixmap(BUTTON_ICON_SIZE, BUTTON_ICON_SIZE)))
 
     def leaveEvent(self, event):
-        # Quita el hover visual y el tooltip custom al salir de la ventana
         for box in self.boxes:
             box.set_hover(False)
         self.hide_detection_tooltip()
