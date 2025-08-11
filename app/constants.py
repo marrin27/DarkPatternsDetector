@@ -50,7 +50,7 @@ class DetectionStatus(Enum):
     REPORT_GENERATING = "📄 Generando informe..."
     REPORT_READY      = "✅ Informe generado"
     REPORT_CANCELLED  = "❌ Generación cancelada"
-    AUDIT_CAPTURED   = "✅ realizada"
+    AUDIT_CAPTURED   = "✅ Captura realizada"
     AUDIT_WAITING = "⏳ Esperando captura"
     AUDIT_CAPTURING ="📸 Generando captura"
     CLOSING = "🔚 Cerrando..."
