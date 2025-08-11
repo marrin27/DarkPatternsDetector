@@ -6,6 +6,7 @@ no dependan del hard-coding de la GPU o de los nombres de clase.
 import os
 import torch
 from enum import Enum
+from PyQt6.QtGui  import QColor
 # Evita que Transformers intente cargar TensorFlow / JAX
 os.environ["TRANSFORMERS_NO_TF"] = "1"
 os.environ["TRANSFORMERS_NO_FLAX"] = "1"
@@ -49,3 +50,35 @@ class DetectionStatus(Enum):
     REPORT_GENERATING = "📄 Generando informe..."
     REPORT_READY      = "✅ Informe generado"
     REPORT_CANCELLED  = "❌ Generación cancelada"
+    AUDIT_CAPTURED   = "✅ realizada"
+    AUDIT_WAITING = "⏳ Esperando captura"
+    AUDIT_CAPTURING ="📸 Generando captura"
+    CLOSING = "🔚 Cerrando..."
+    
+    # ====== NUEVOS MODOS DE USO ======
+class DetectionMode(Enum):                                           # NEW
+    LIVE  = "Modo Vigilancia en Vivo"        # detección continua / runtime
+    AUDIT = "Modo Auditoría Instantánea"     # capturas bajo demanda
+
+
+# === PALETA DE COLORES GLOBAL (máx. 3) ===============================
+PRIMARY_COLOR      = QColor(34, 113, 179, 200)
+PRIMARY_COLOR_H    = QColor(34, 113, 179, 230)
+SECONDARY_COLOR    = QColor(255, 193,   7, 255)      # ámbar
+BORDER_COLOR       = PRIMARY_COLOR
+HOVER_COLOR        = SECONDARY_COLOR
+BOX_BG_COLOR       = QColor(34, 113, 179, 60)
+
+TOOLTIP_BG_COLOR   = "rgba(30,30,35,225)"
+TOOLTIP_BORDER     = SECONDARY_COLOR.name()
+TOOLTIP_FONT       = "'Segoe UI', Arial, sans-serif"
+# ====== PALETA UNIFICADA ======
+MENU_COLOR       = PRIMARY_COLOR
+MENU_COLOR_HOVER = PRIMARY_COLOR_H
+BORDER_COLOR     = SECONDARY_COLOR
+BORDER_WIDTH     = 4
+BUTTON_ICON_SIZE = 24
+MENU_WIDTH       = 485
+MENU_HEIGHT      = 32
+
+TOGGLE_MARGIN_X= 1
