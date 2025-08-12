@@ -1,22 +1,38 @@
 # report_worker.py
-from __future__ import annotations
-from PyQt6.QtCore import QObject, pyqtSignal, pyqtSlot
+from PyQt6 import QtCore
 
-class ReportWorker(QObject):
-    finished = pyqtSignal(str)   # ruta PDF
-    error    = pyqtSignal(str)
+class ReportThread(QtCore.QThread):
+    finished = QtCore.pyqtSignal(str)   # path del PDF
+    error    = QtCore.pyqtSignal(str)
 
-    def __init__(self, informe_data, filepath):
-        super().__init__(None)   # SIN parent -> lo gestionamos con deleteLater
-        self.informe_data = informe_data
-        self.filepath     = filepath
+    def __init__(self, informe_data, filepath, mode, parent=None):
+        super().__init__(parent)
+        self.setObjectName("ReportThread")
+        self._data = list(informe_data)    # datos simples; evita QObjects
+        self._path = str(filepath)
+        self._stop = False
+        self.detection_mode = mode
 
-    @pyqtSlot()
+    @QtCore.pyqtSlot()
+    def request_stop(self):
+        # No “mata” el hilo, pero permite que tu generación cheque este flag
+        self._stop = True
+
     def run(self):
         try:
-            # Import dentro del hilo para evitar problemas de import circular
+            # Permite terminate() si hiciera falta en apagado forzado
+            QtCore.QThread.currentThread().setTerminationEnabled(True)
+        except Exception:
+            pass
+
+        try:
+            # Import dentro del hilo para evitar afinar afinidades de objetos Qt
             from utils.pdf_report import generar_pdf_informe
-            generar_pdf_informe(self.informe_data, output_path=self.filepath)
-            self.finished.emit(self.filepath)
+
+            # Si quieres soporte real de cancelación, chequea self._stop
+            # dentro de generar_pdf_informe o divide el trabajo en chunks.
+            generar_pdf_informe(self._data, output_path=self._path,modo_empleado=self.detection_mode)
+            if not self._stop:
+                self.finished.emit(self._path)
         except Exception as e:
             self.error.emit(str(e))

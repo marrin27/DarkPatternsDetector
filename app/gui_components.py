@@ -54,6 +54,8 @@ class DetectionBox(QGraphicsRectItem):
         self.ocr_text    = ocr_text or ""
         self._hover      = False
         self.view        = view
+        self.setToolTip("")  # NEW: desactiva QToolTip nativo; solo usamos CustomTooltip del overlay
+
         DetectionBox.all_boxes.append(self)
 
     def area(self):
