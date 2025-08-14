@@ -1,13 +1,51 @@
+# =======================
 # Modelos y datos pesados
+# =======================
 *.pth
 *.pt
 *.h5
 *.ckpt
 *.zip
 *.tar.gz
-*.jpg
-*.png
 *.mp4
 *.json
-/data/
 *.pdf
+
+# =======================
+# Imágenes
+# =======================
+*.jpg
+*.jpeg
+*.png
+*.bmp
+*.tiff
+*.gif
+
+# =======================
+# Carpetas de datos
+# =======================
+/data/
+datasets/
+captures/
+outputs/
+results/
+tmp/
+temp/
+
+# =======================
+# Archivos del sistema
+# =======================
+.DS_Store
+Thumbs.db
+
+# =======================
+# Python
+# =======================
+__pycache__/
+*.py[cod]
+*.so
+.env
+.venv
+venv/
+ENV/
+env/

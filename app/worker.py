@@ -14,15 +14,23 @@ from PyQt6.QtCore import QThread, pyqtSignal, pyqtSlot
 from torchvision.transforms import Compose, Resize, ToTensor
 from torchvision.transforms.functional import to_tensor
 
+# NEW: Hugging Face TrOCR
+from transformers import VisionEncoderDecoderModel, TrOCRProcessor
+
 from .constants import DEVICE, CONFIDENCE_THRESHOLD, LABELS
 from train.model import MultimodalFasterRCNN_EfficientB0
 
 # --- Ajustes de rendimiento/cancelación ---
-# Reescala la captura para el detector (reduce muchísimo el coste)
-DOWNSCALE_FOR_DETECT = 0.75   # 0.5-0.85 según GPU/CPU
-# Tiempo máximo por OCR de cada ROI (segundos)
+DOWNSCALE_FOR_DETECT = 0.75   # 0.5-0.85 según GPU/CPU  (:contentReference[oaicite:3]{index=3})
 TESSERACT_TIMEOUT_PER_ROI = 1.2
 
+# --- OCR TrOCR (config) ---
+USE_TROCR_DEFAULT   = True
+TROCR_DIR           = "./trocr-ui-small-ultra"
+OCR_MAX_NEW_TOKENS  = 32
+OCR_NUM_BEAMS       = 1
+OCR_BATCH_SIZE      = 16
+OCR_PAD_TO_MULTIPLE = None
 
 class InferenceThread(QThread):
     """
@@ -44,6 +52,12 @@ class InferenceThread(QThread):
 
         self._tf_crop = Compose([Resize((224, 224)), ToTensor()])
 
+        # NEW: OCR state
+        self.use_trocr: bool = USE_TROCR_DEFAULT
+        self._ocr_model: VisionEncoderDecoderModel | None = None
+        self._ocr_proc: TrOCRProcessor | None = None
+        self._init_trocr()
+
     # -------- control externo --------
     @pyqtSlot()
     def pause(self):
@@ -61,6 +75,25 @@ class InferenceThread(QThread):
     def request_stop(self):
         self._stop = True
         self._run_flag = False
+
+    # -------- OCR init --------
+    def _init_trocr(self):
+        if not self.use_trocr:
+            return
+        try:
+            self._ocr_proc  = TrOCRProcessor.from_pretrained(TROCR_DIR)
+            self._ocr_model = VisionEncoderDecoderModel.from_pretrained(TROCR_DIR).to(DEVICE)
+            if self._ocr_model.config.decoder_start_token_id is None:
+                self._ocr_model.config.decoder_start_token_id = self._ocr_proc.tokenizer.bos_token_id
+            if self._ocr_model.config.pad_token_id is None:
+                self._ocr_model.config.pad_token_id = self._ocr_proc.tokenizer.pad_token_id
+            self._ocr_model.eval()
+            print("[live] TrOCR cargado correctamente.")
+        except Exception as e:
+            print(f"[live] ⚠️ No se pudo cargar TrOCR en '{TROCR_DIR}': {e}\nFallback a Tesseract.")
+            self.use_trocr = False
+            self._ocr_model = None
+            self._ocr_proc = None
 
     # -------- bucle principal --------
     def run(self):
@@ -113,27 +146,13 @@ class InferenceThread(QThread):
         boxes, crops = self._extract_valid_crops(np.array(pil_img), detections, scale_x, scale_y)
         profile['prep_ms'] = (time.perf_counter() - t2) * 1000
 
-        # 4) OCR por ROI con timeout (rápido y cancelable entre ROIs)
+        # 4) OCR por ROI (batch TrOCR o fallback Tesseract)
         t3 = time.perf_counter()
-        texts = []
+        rois = []
         for (x1, y1, x2, y2) in boxes:
-            if self._stop or not self._run_flag:
-                return
             roi = frame[y1:y2, x1:x2]
-            if roi.size == 0:
-                texts.append("")
-                continue
-            try:
-                gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
-                data = pytesseract.image_to_data(
-                    gray, output_type=pytesseract.Output.DICT,
-                    config='--oem 3 --psm 6',
-                    timeout=TESSERACT_TIMEOUT_PER_ROI
-                )
-                txt = " ".join([t for t in data.get('text', []) if t and t.strip()])
-            except Exception:
-                txt = ""
-            texts.append(txt)
+            rois.append(roi)
+        texts = self._ocr_rois(rois)
         profile['ocr_ms'] = (time.perf_counter() - t3) * 1000
 
         # 5) Clasificación multimodal
@@ -188,6 +207,51 @@ class InferenceThread(QThread):
             crops.append(self._tf_crop(crop_pil))
             boxes_out.append((x1, y1, x2, y2))
         return boxes_out, crops
+
+    def _ocr_rois(self, rois_bgr: List[np.ndarray]) -> List[str]:
+        """OCR por lotes: usa TrOCR si está disponible; si no, Tesseract."""
+        if self.use_trocr and self._ocr_model is not None and self._ocr_proc is not None:
+            self._ocr_model.eval()
+            texts: List[str] = []
+            for i in range(0, len(rois_bgr), OCR_BATCH_SIZE):
+                batch = rois_bgr[i:i+OCR_BATCH_SIZE]
+                pil_list = []
+                for roi in batch:
+                    if roi is None or roi.size == 0:
+                        pil_list.append(Image.fromarray(np.zeros((8,8,3), dtype=np.uint8)))
+                    else:
+                        rgb = cv2.cvtColor(roi, cv2.COLOR_BGR2RGB)
+                        pil_list.append(Image.fromarray(rgb))
+                enc = self._ocr_proc(images=pil_list, return_tensors="pt", padding=True, pad_to_multiple_of=OCR_PAD_TO_MULTIPLE)
+                pv = enc["pixel_values"].to(DEVICE)
+                gen = self._ocr_model.generate(
+                    pixel_values=pv,
+                    max_new_tokens=OCR_MAX_NEW_TOKENS,
+                    num_beams=OCR_NUM_BEAMS,
+                    early_stopping=True
+                )
+                preds = self._ocr_proc.batch_decode(gen, skip_special_tokens=True)
+                texts.extend([p.strip() for p in preds])
+            return texts
+        else:
+            # Fallback: Tesseract
+            out = []
+            for roi in rois_bgr:
+                if roi is None or roi.size == 0:
+                    out.append("")
+                    continue
+                try:
+                    gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
+                    data = pytesseract.image_to_data(
+                        gray, output_type=pytesseract.Output.DICT,
+                        config='--oem 3 --psm 6',
+                        timeout=TESSERACT_TIMEOUT_PER_ROI
+                    )
+                    txt = " ".join([t for t in data.get('text', []) if t and t.strip()])
+                except Exception:
+                    txt = ""
+                out.append(txt)
+            return out
 
     def _classify_regions(self, crops: List[torch.Tensor], texts: List[str]):
         if not crops:
