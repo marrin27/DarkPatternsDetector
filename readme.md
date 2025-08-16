@@ -6,48 +6,46 @@
 
 ### ✨ Características principales
 
-| Función                        | Detalle                                                                                                                                                                                                                                       |
-| ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 🔍 **Detección multimodal**    | Red **MultimodalFasterRCNN + EfficientNet-B0** entrenada con texto y píxeles. Convierte cada región de la UI en una imagen *(224×224)* + texto extraído con **Tesseract OCR** y clasifica en 15 tipos de dark pattern.                        |
-| 🖥️ **Captura en vivo**        | Usa [`mss`](https://github.com/BoboTiG/python-mss) para leer la pantalla cada `2 s` sin bloquear la interfaz.                                                                                                                                 |
+| Función                        | Detalle |
+| ------------------------------ | --------------------------------------------------------------------------------------------- |
+| 🔍 **Detección multimodal**    | Red **MultimodalFasterRCNN + EfficientNet-B0** entrenada con texto y píxeles. Convierte cada región de la UI en una imagen *(224×224)* + texto extraído con **Tesseract OCR** y clasifica en 15 tipos de dark pattern. |
+| 🖥️ **Captura en vivo**        | Usa [`mss`](https://github.com/BoboTiG/python-mss) para leer la pantalla cada `2 s` sin bloquear la interfaz. |
 | 🪟 **Overlay PyQt6**           | Ventana transparente a pantalla completa, siempre encima, con <br>• bordes rojos de seguridad <br>• cajas semitransparentes <br>• tooltip con puntuación de confianza <br>• menú superior arrastrable (pausar/reanudar, generar PDF, cerrar). |
-| 📄 **Informe PDF**             | Crea `informe_darkpatterns_<timestamp>.pdf` mediante `utils/pdf_report.py`: miniaturas de cada frame analizado, tabla de ocurrencias y métrica de confianza media.                                                                            |
-| ⚙️ **Modularidad**             | Código dividido en `constants.py`, `worker.py`, `gui_components.py`, `overlay_view.py`, `main.py` para facilitar pruebas y mantenimiento.                                                                                                     |
-| 💻 **GPU + CPU fallback**      | Selecciona automáticamente `cuda` si hay GPU, si no usa CPU.                                                                                                                                                                                  |
-| 🛠️ **Entrenamiento opcional** | Script `train_multimodal_detector_mejorado.py` + JSON `train_darkpatterns_multimodal.json` para re-entrenar con tus propios datos.                                                                                                            |
+| 📄 **Informe PDF**             | Crea `informe_darkpatterns_<timestamp>.pdf` mediante `report/pdf_report.py`: miniaturas de cada frame analizado, tabla de ocurrencias y métrica de confianza media. |
+| ⚙️ **Modularidad**             | Código organizado en `config/constants.py`, carpeta `workers/` para procesamiento en hilos, módulos de interfaz en `gui/` y `main.py` como punto de entrada. |
+| 💻 **GPU + CPU fallback**      | Selecciona automáticamente `cuda` si hay GPU, si no usa CPU. |
+| 🛠️ **Entrenamiento opcional** | Carpeta `train/` con `datasets.py`, `model.py` y `train.py` para re-entrenar con tus propios datos. |
 
 ---
 
 ### 📂 Estructura del proyecto (resumida)
 
-```
 .
-├─ app/
-│  ├─ constants.py          # DEVICE, LABELS, CONFIDENCE_THRESHOLD
-│  ├─ gui_components.py     # DetectionBox, DraggableMenu
-│  ├─ overlay_view.py       # UI principal (PyQt6)
-│  └─ worker.py             # Captura + OCR + inferencia
-│
-├─ data/
-│  ├─ images/               # (opcional) imágenes de entrenamiento/pruebas
-│  └─ train_darkpatterns_multimodal.json
-│
-├─ other/                   # scripts de apoyo / pruebas rápidas
-│
-├─ train/                   # pipeline de entrenamiento
-│  ├─ datasets.py
-│  ├─ model.py
-│  └─ train.py
-│
-├─ utils/
-│  ├─ pdf_report.py         # generar_pdf_informe(...)
-│  └─ NotoSans-Regular.ttf  # fuente embebida para el PDF
-│
-├─ model.pth                # checkpoint MultimodalFasterRCNN+EffB0
-├─ main.py                  # punto de entrada de la app
+├─ init.py
+├─ config/
+│ └─ constants.py
+├─ gui/
+│ ├─ components.py
+│ └─ overlay_view.py
+├─ workers/
+│ ├─ analysis_worker.py
+│ ├─ inference_thread.py
+│ └─ report_thread.py
+├─ report/
+│ ├─ pdf_report.py
+│ └─ NotoSans-Regular.ttf
+├─ train/
+│ ├─ datasets.py
+│ ├─ model.py
+│ └─ train.py
+├─ trocr-ui-small-ultra/
+│ └─ sentencepiece.bpe.model
+├─ main.py
 ├─ requirements.txt
 └─ readme.md
-```
+
+yaml
+Copiar código
 
 ---
 
@@ -74,57 +72,57 @@ pip install -r requirements.txt
 # 5. Descarga el modelo
 curl -L -o multimodal_frcnn_efficientb0_full.pth \
      https://tu-servidor.com/checkpoints/multimodal_frcnn_efficientb0_full.pth
-```
+TIP 💡 Si usas GPU, instala torch con soporte CUDA apropiado para tu driver.
 
-> **TIP 💡** Si usas GPU, instala `torch` con soporte CUDA apropiado para tu driver.
-
----
-
-### ▶️ Ejecución
-
-```bash
+▶️ Ejecución
+bash
+Copiar código
 python main.py
-```
+Se abre un borde rojo que indica la zona de captura (pantalla completa).
 
-1. Se abre un borde rojo que indica la zona de captura (pantalla completa).
-2. Cada 2 s aparecen recuadros sobre posibles *dark patterns* (pasa el ratón para ver la etiqueta y confianza).
-3. Menú superior:
+Cada 2 s aparecen recuadros sobre posibles dark patterns (pasa el ratón para ver la etiqueta y confianza).
 
-   * ⏸️ **Pausar/Reanudar** captura
-   * 📄 **PDF** genera informe con todo lo detectado hasta el momento
-   * 🔺 **Ocultar menú** deja sólo la pestaña azul; haz clic en ella para mostrar de nuevo
-   * ❌ **Cerrar** sale de la app.
+Menú superior:
 
----
+⏸️ Pausar/Reanudar captura
 
-### 🔧 Variables y ajuste fino
+📄 PDF genera informe con todo lo detectado hasta el momento
 
-| Archivo           | Constante              | Descripción                                                 |
-| ----------------- | ---------------------- | ----------------------------------------------------------- |
-| `constants.py`    | `CONFIDENCE_THRESHOLD` | Umbral mínimo de probabilidad (por defecto 0.5).            |
-| `worker.py`       | `interval_ms`          | Intervalo de captura (default 2000 ms).                     |
-| `overlay_view.py` | `_CAPTURE_INTERVAL_MS` | Se sincroniza con el worker; cámbialo si necesitas más FPS. |
+🔺 Ocultar menú deja sólo la pestaña azul; haz clic en ella para mostrar de nuevo
 
----
+❌ Cerrar sale de la app.
 
-### 🧑‍💻 Cómo funciona internamente
+🔧 Variables y ajuste fino
+Archivo	Constante	Descripción
+config/constants.py	CONFIDENCE_THRESHOLD	Umbral mínimo de probabilidad (por defecto 0.80).
+workers/inference_thread.py	interval_ms	Intervalo de captura (default 350 ms).
+gui/overlay_view.py	min_interval / max_interval	Límites para el ajuste automático del intervalo (100–2000 ms).
 
-El `InferenceWorker` organiza el procesamiento en un **pipeline por etapas** y 
-emplea hilos dedicados para que cada fase pueda trabajar en paralelo:
+🧑‍💻 Cómo funciona internamente
+El InferenceWorker organiza el procesamiento en un pipeline por etapas y emplea hilos dedicados para que cada fase pueda trabajar en paralelo:
 
-1. **Captura** → un `QTimer` invoca `run()` y coloca la imagen en una cola.
-2. **OCR** → un hilo extrae de esa cola y procesa el texto.
-3. **Detección + clasificación** → otro hilo realiza la inferencia completa.
-4. Filtra por `CONFIDENCE_THRESHOLD` y mapea a nombre en `LABELS`.
-5. En la UI se dibuja un `DetectionBox` y se guardan los resultados para el informe.
-6. Al pulsar PDF → `generar_pdf_informe` renderiza un documento con capturas y resumen.
+Captura → un QTimer invoca run() y coloca la imagen en una cola.
 
----
+OCR → un hilo extrae de esa cola y procesa el texto.
 
-### 📝 Licencia y créditos
+Detección + clasificación → otro hilo realiza la inferencia completa.
 
-* **Código** bajo MIT (modifícalo si tu proyecto usa otra).
-* **Modelo** entrenado con [https://darkpatterns.uxp](https://darkpatterns.uxp) + dataset propio etiquetado.
-* Agradecimientos a PyTorch, OCR Tesseract y la comunidad PyQt.
+Filtra por CONFIDENCE_THRESHOLD y mapea a nombre en LABELS.
 
-> Este README es solo un fragmento: añade badges, changelog y FAQ según tus necesidades.
+En la UI se dibuja un DetectionBox y se guardan los resultados para el informe.
+
+Al pulsar PDF → generar_pdf_informe renderiza un documento con capturas y resumen.
+
+📝 Licencia y créditos
+Código bajo MIT (modifícalo si tu proyecto usa otra).
+
+Modelo entrenado con https://darkpatterns.uxp + dataset propio etiquetado.
+
+Agradecimientos a PyTorch, OCR Tesseract y la comunidad PyQt.
+
+Este README es solo un fragmento: añade badges, changelog y FAQ según tus necesidades.
+
+css
+Copiar código
+
+Puedes copiar y guardar este contenido como `readme.md`. Si necesitas que se suba a otra rama o que se confirme el commit, avísame.
