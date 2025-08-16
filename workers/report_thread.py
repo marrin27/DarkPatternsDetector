@@ -27,7 +27,7 @@ class ReportThread(QtCore.QThread):
 
         try:
             # Import dentro del hilo para evitar afinar afinidades de objetos Qt
-            from utils.pdf_report import generar_pdf_informe
+            from report.pdf_report import generar_pdf_informe
 
             # Si quieres soporte real de cancelación, chequea self._stop
             # dentro de generar_pdf_informe o divide el trabajo en chunks.

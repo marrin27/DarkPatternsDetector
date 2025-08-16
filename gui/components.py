@@ -12,7 +12,7 @@ from PyQt6.QtWidgets import (
     QApplication, QGraphicsRectItem, QWidget, QLabel, QCheckBox, QHBoxLayout
 )
 
-from .constants import (
+from config.constants import (
     BORDER_COLOR, BOX_BG_COLOR, HOVER_COLOR, LABELS, LABEL_DESCRIPTIONS,
     PRIMARY_COLOR, PRIMARY_COLOR_H, TOOLTIP_BG_COLOR, TOOLTIP_BORDER, TOOLTIP_FONT
 )

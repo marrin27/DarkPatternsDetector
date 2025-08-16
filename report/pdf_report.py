@@ -7,12 +7,17 @@ from typing import Dict, List, Sequence, Tuple, Optional
 
 from PIL import Image, ImageDraw, ImageFont
 
+# ──────────────────────────────────────────────────────────────────────────────
+# Dependencia externa para PDF
+# ──────────────────────────────────────────────────────────────────────────────
 try:
     from fpdf import FPDF
 except Exception as e:
     raise RuntimeError("Falta la dependencia 'fpdf2'. Instálala con: pip install fpdf2") from e
 
-# --- Opcional: gráfico de tarta ---
+# ──────────────────────────────────────────────────────────────────────────────
+# (Opcional) Soporte para gráfico de tarta con matplotlib
+# ──────────────────────────────────────────────────────────────────────────────
 _HAS_MPL = False
 try:
     import matplotlib.pyplot as plt  # type: ignore
@@ -21,24 +26,29 @@ try:
 except Exception:
     _HAS_MPL = False
 
-# --- Dependencias del proyecto ---
+# ──────────────────────────────────────────────────────────────────────────────
+# Importaciones del proyecto
+#   ⚠️ Eliminado INTENT_BY_ID: ya no se usa en el informe.
+#   Se hace robusto el import para distintos layouts de paquete.
+# ──────────────────────────────────────────────────────────────────────────────
 try:
-    from app.constants import LABELS, LABEL_DESCRIPTIONS, INTENT_BY_ID
+    # utils/ está dentro del paquete → subir un nivel
+    from config.constants import LABELS, LABEL_DESCRIPTIONS  # type: ignore
 except Exception:
     try:
-        from app.constants import LABELS, LABEL_DESCRIPTIONS, INTENT_BY_ID
+        # Alternativa: import absoluto si el paquete raíz está en PYTHONPATH
+        from config.constants import LABELS, LABEL_DESCRIPTIONS  # type: ignore
     except Exception:
+        # Último recurso: valores mínimos por defecto
         LABELS = {0: "Unknown"}
         LABEL_DESCRIPTIONS = {0: "Sin descripción disponible."}
-        INTENT_BY_ID = {0: "Desconocida"}
 
-# --------------------------------------------------------------------------------------
-#                                   Config
-# --------------------------------------------------------------------------------------
-_IMAGE_EMBED_FORMAT = "PNG"    # PNG RGB plano -> evita “negativo”
+# ──────────────────────────────────────────────────────────────────────────────
+# Configuración de render de imagen y maquetación
+# ──────────────────────────────────────────────────────────────────────────────
+_IMAGE_EMBED_FORMAT = "PNG"    # PNG RGB plano → evita “negativo”
 _PNG_COMPRESS_LEVEL = 6
 
-# base (se reescala por DPI por captura)
 _GRID_STEP_PX_BASE  = 100
 _GRID_COLOR         = (210, 210, 210)
 _GRID_LABEL_COLOR   = (60, 60, 60)
@@ -48,12 +58,11 @@ _ID_SCALE           = 0.032
 _ID_PAD             = 4
 
 _ROW_LINE_H         = 5.2
-_LANDSCAPE_RATIO    = 1.35   # si W/H > umbral -> página apaisada
+_LANDSCAPE_RATIO    = 1.35   # si W/H > umbral → página apaisada
 
-# --------------------------------------------------------------------------------------
-#                                   PDF base
-# --------------------------------------------------------------------------------------
-
+# ──────────────────────────────────────────────────────────────────────────────
+# Clase PDF base con helpers de tipografía y saneado de texto
+# ──────────────────────────────────────────────────────────────────────────────
 class ReportPDF(FPDF):
     def __init__(self, orientation="P", unit="mm", format="A4"):
         super().__init__(orientation=orientation, unit=unit, format=format)
@@ -63,6 +72,7 @@ class ReportPDF(FPDF):
         self.base_font: str = "Helvetica"
         self.register_fonts()
 
+        # Paleta
         self.COLOR_TEXT   = (33, 37, 41)
         self.COLOR_MUTED  = (108, 117, 125)
         self.COLOR_ACCENT = (255, 193, 7)
@@ -91,6 +101,7 @@ class ReportPDF(FPDF):
         self.base_font = "Helvetica"
 
     def S(self, text: object) -> str:
+        """Sanea a latin-1 si se usa una core font para evitar errores de codificación."""
         s = "" if text is None else str(text)
         if self.base_font in ("Helvetica", "Times", "Courier"):
             try:
@@ -99,11 +110,11 @@ class ReportPDF(FPDF):
                 s = s.encode("ascii", "replace").decode("ascii")
         return s
 
-# --------------------------------------------------------------------------------------
-#                          Helpers ancho/tabla y wrapping
-# --------------------------------------------------------------------------------------
-
+# ──────────────────────────────────────────────────────────────────────────────
+# Helpers de maquetación
+# ──────────────────────────────────────────────────────────────────────────────
 def _safe_cell(pdf: ReportPDF, w: float, h: float, txt: str = "", **kwargs):
+    """Cell con salto controlado si no queda ancho disponible en la línea actual."""
     avail = pdf.w - pdf.r_margin - pdf.get_x()
     if avail < w - 0.2:
         pdf.ln()
@@ -112,6 +123,7 @@ def _safe_cell(pdf: ReportPDF, w: float, h: float, txt: str = "", **kwargs):
 
 def _safe_multicell(pdf: ReportPDF, w: float, h: float, txt: str = "",
                     x: Optional[float] = None, y: Optional[float] = None, **kwargs):
+    """MultiCell con reubicación segura cuando se queda sin ancho visible."""
     if x is not None and y is not None:
         pdf.set_xy(x, y)
     avail = max(0.0, pdf.w - pdf.r_margin - pdf.get_x())
@@ -124,6 +136,7 @@ def _safe_multicell(pdf: ReportPDF, w: float, h: float, txt: str = "",
     pdf.multi_cell(w_eff, h, txt, **kwargs)
 
 def _wrap_text(pdf: ReportPDF, text: str, max_w_mm: float) -> List[str]:
+    """Divide texto en líneas respetando el ancho máximo en mm (simple word-wrap)."""
     s = pdf.S(text or "").replace("\r", "")
     words = s.split("\n")
     lines: List[str] = []
@@ -159,11 +172,11 @@ def _wrap_text(pdf: ReportPDF, text: str, max_w_mm: float) -> List[str]:
         lines.append("")
     return lines
 
-# --------------------------------------------------------------------------------------
-#                    Normalización imagen + grilla + anotaciones
-# --------------------------------------------------------------------------------------
-
+# ──────────────────────────────────────────────────────────────────────────────
+# Normalización de imagen, malla y anotaciones
+# ──────────────────────────────────────────────────────────────────────────────
 def _normalize_rgb(img: Image.Image) -> Image.Image:
+    """Convierte cualquier modo a RGB plano con fondo blanco si tenía alpha."""
     if img.mode == "RGB":
         return img
     if img.mode in ("RGBA", "LA"):
@@ -183,7 +196,8 @@ def _grid_step_for_img(img: Image.Image) -> int:
     return max(60, min(220, step))
 
 def _draw_grid(draw: ImageDraw.ImageDraw, W: int, H: int, step: int):
-    label_sz = max(14, int(min(W, H) * 0.024))  # más grande/visible
+    """Pinta una cuadrícula ligera con labels de coordenadas X/Y en la captura."""
+    label_sz = max(14, int(min(W, H) * 0.024))
     try:
         font = ImageFont.truetype("arial.ttf", label_sz)
     except Exception:
@@ -220,6 +234,7 @@ def _draw_boxes_on_image(
     pil_img: Image.Image,
     detecciones: Sequence[Tuple[Tuple[int, int, int, int], str, float, str]],
 ) -> Image.Image:
+    """Dibuja la rejilla y las cajas numeradas (#ID) encima de la captura."""
     base = _normalize_rgb(pil_img)
     img = base.copy()
     draw = ImageDraw.Draw(img)
@@ -252,10 +267,9 @@ def _draw_boxes_on_image(
 
     return img
 
-# --------------------------------------------------------------------------------------
-#                                  Gráfico de tarta
-# --------------------------------------------------------------------------------------
-
+# ──────────────────────────────────────────────────────────────────────────────
+# Gráfico de distribución por categorías
+# ──────────────────────────────────────────────────────────────────────────────
 def _build_distribution_chart(counts: Dict[str, int]) -> io.BytesIO | None:
     if not _HAS_MPL or not counts:
         return None
@@ -263,7 +277,7 @@ def _build_distribution_chart(counts: Dict[str, int]) -> io.BytesIO | None:
     sizes  = [counts[k] for k in labels]
 
     buf = io.BytesIO()
-    fig = plt.figure(figsize=(5.8, 4.6), dpi=160)  # grande
+    fig = plt.figure(figsize=(5.8, 4.6), dpi=160)
     ax  = fig.add_subplot(111)
 
     cmap = mpl.cm.get_cmap("tab20")
@@ -280,10 +294,9 @@ def _build_distribution_chart(counts: Dict[str, int]) -> io.BytesIO | None:
     buf.seek(0)
     return buf
 
-# --------------------------------------------------------------------------------------
-#                                     Secciones / Bookmarks
-# --------------------------------------------------------------------------------------
-
+# ──────────────────────────────────────────────────────────────────────────────
+# Helpers de títulos/índice
+# ──────────────────────────────────────────────────────────────────────────────
 def _bookmark(pdf: ReportPDF, title: str, level: int = 0):
     """Crea un bookmark si fpdf2 lo soporta; si no, silencia."""
     try:
@@ -309,6 +322,7 @@ def _add_subtitle(pdf: ReportPDF, subtitle: str):
     pdf.cell(0, 7, pdf.S(subtitle), ln=True)
 
 def _add_how_to_read(pdf: ReportPDF):
+    """Sección de ayuda: cómo interpretar el informe."""
     pdf.set_x(pdf.l_margin)
     pdf.set_font(pdf.base_font, "B", 12)
     pdf.set_text_color(*pdf.COLOR_TEXT)
@@ -327,6 +341,9 @@ def _add_how_to_read(pdf: ReportPDF):
         pdf.ln(1.4)
 
 def _add_glossary(pdf: ReportPDF):
+    """Glosario de categorías. 
+    ⚠️ Eliminado el campo de intención proveniente de INTENT_BY_ID; 
+       ahora solo se muestra la descripción enriquecida."""
     pdf.set_x(pdf.l_margin)
     pdf.set_font(pdf.base_font, "B", 12)
     pdf.set_text_color(*pdf.COLOR_TEXT)
@@ -337,14 +354,13 @@ def _add_glossary(pdf: ReportPDF):
     for k in sorted(LABELS.keys()):
         name   = LABELS.get(k, str(k))
         desc   = LABEL_DESCRIPTIONS.get(k, "Sin descripción disponible.")
-        intent = INTENT_BY_ID.get(k, "Desconocida")
 
         pdf.set_x(pdf.l_margin)
         pdf.set_font(pdf.base_font, "B", 11)
         _safe_cell(pdf, 0, 6.5, pdf.S(f"{idx}. {name}"), ln=True)
         pdf.set_font(pdf.base_font, "", 10)
         pdf.set_x(pdf.l_margin)
-        _safe_multicell(pdf, usable_w, 5.2, pdf.S(f"{desc}  (Intención: {intent})"))
+        _safe_multicell(pdf, usable_w, 5.2, pdf.S(desc))
         pdf.ln(1.2)
         idx += 1
 
@@ -367,7 +383,7 @@ def _add_stats_page(
         pdf.cell(0, 6, pdf.S(f"Modo empleado: {modo_empleado}"), ln=True)
     pdf.ln(3)
 
-    # Tarta centrada y grande
+    # Tarta centrada
     chart = _build_distribution_chart(resumen) if resumen else None
     if chart is not None:
         usable_w = pdf.w - pdf.l_margin - pdf.r_margin
@@ -380,7 +396,7 @@ def _add_stats_page(
         except Exception:
             pass
 
-    # Tabla
+    # Tabla de frecuencias
     pdf.set_x(pdf.l_margin)
     pdf.set_font(pdf.base_font, "B", 12)
     pdf.set_text_color(*pdf.COLOR_TEXT)
@@ -408,9 +424,7 @@ def _add_stats_page(
         pdf.ln()
 
 def _add_toc_page(pdf: ReportPDF, entries: List[Tuple[int, int, int]]):
-    """
-    entries: lista de (idx_captura, num_dets, link_id)
-    """
+    """Índice con enlaces a cada captura."""
     pdf.add_page()
     _add_title(pdf, "Índice", level=0)
     pdf.set_font(pdf.base_font, "", 11)
@@ -432,13 +446,13 @@ def _add_capture_detail_page(
     detecciones: Sequence[Tuple[Tuple[int, int, int, int], str, float, str]],
     link_id: Optional[int] = None,
 ):
-    # orientación automática según AR
+    """Página de detalle por captura con la imagen anotada y tabla completa."""
+    # orientación auto
     w0, h0 = pil_img.size
     orient = "L" if (w0 / max(1.0, float(h0))) > _LANDSCAPE_RATIO else "P"
     pdf.add_page(orientation=orient)
     _add_title(pdf, f"Captura #{idx}", level=1)
     if link_id is not None:
-        # vincula bookmark/índice al inicio de esta página
         try:
             pdf.set_link(link_id, y=pdf.get_y())
         except Exception:
@@ -463,7 +477,7 @@ def _add_capture_detail_page(
     pdf.image(buf, x=x0, y=y0, w=fig_w, h=fig_h)
     pdf.set_y(y0 + fig_h + 6)
 
-    # --- Tabla detecciones con OCR completo ---
+    # Tabla de detecciones con OCR completo
     pdf.set_x(pdf.l_margin)
     pdf.set_font(pdf.base_font, "B", 11)
     pdf.set_text_color(*pdf.COLOR_TEXT)
@@ -524,21 +538,21 @@ def _add_capture_detail_page(
         _safe_multicell(pdf, col_w[4], _ROW_LINE_H, pdf.S(text or ""), x=x_ocr, y=y_start)
         pdf.set_y(y_start + row_h)
 
-# --------------------------------------------------------------------------------------
-#                                 API pública
-# --------------------------------------------------------------------------------------
-
+# ──────────────────────────────────────────────────────────────────────────────
+# API pública
+# ──────────────────────────────────────────────────────────────────────────────
 def generar_pdf_informe(
     informe_data: Sequence[Tuple[Image.Image, Sequence[Tuple[Tuple[int, int, int, int], str, float, str]]]],
     output_path: str,
     modo_empleado: Optional[str] = None,
 ):
+    """Genera el informe PDF completo (portada, glosario, estadísticas e ítems por captura)."""
     pdf = ReportPDF(orientation="P", unit="mm", format="A4")
     pdf.set_creator("Dark Patterns Auditor")
     pdf.set_author("Dark Patterns Auditor")
     pdf.set_title("Informe de patrones oscuros")
 
-    # -------- Portada + Glosario + Cómo se lee --------
+    # Portada + glosario + ayuda de lectura
     pdf.add_page()
     _add_title(pdf, "Informe de patrones oscuros", level=0)
     if modo_empleado:
@@ -550,7 +564,7 @@ def generar_pdf_informe(
     _add_how_to_read(pdf)
     _add_glossary(pdf)
 
-    # -------- Estadísticas (página aparte) --------
+    # Estadísticas
     counter = Counter()
     for _img, dets in informe_data:
         for _box, label, _score, _txt in dets:
@@ -559,7 +573,7 @@ def generar_pdf_informe(
     total_dets = sum(counter.values())
     _add_stats_page(pdf, resumen, n_capturas=len(informe_data), n_total=total_dets, modo_empleado=modo_empleado)
 
-    # -------- Índice con enlaces --------
+    # Índice con enlaces
     toc_entries: List[Tuple[int, int, int]] = []
     for idx, (_img, dets) in enumerate(informe_data, start=1):
         try:
@@ -569,11 +583,12 @@ def generar_pdf_informe(
         toc_entries.append((idx, len(dets), link_id))
     _add_toc_page(pdf, toc_entries)
 
-    # -------- Detalle por captura (con bookmarks + links + orientación auto) --------
+    # Detalle por captura
     for (idx, (pil_img, dets)), (_, _, link_id) in zip(enumerate(informe_data, start=1), toc_entries):
         pil_img = _normalize_rgb(pil_img)
         _add_capture_detail_page(pdf, idx, pil_img, dets, link_id if link_id != -1 else None)
 
+    # Salida
     try:
         pdf.output(output_path)
     except PermissionError as e:

@@ -17,11 +17,11 @@ from PyQt6.QtWidgets import (
     QFileDialog
 )
 
-from .constants       import *  # DetectionStatus, DetectionMode, colors, MENU_* consts, DEVICE, etc.
-from .worker          import InferenceThread         # hilo dedicado LIVE
-from .gui_components  import DetectionBox, DraggableMenu, CustomTooltip
-from .report_worker   import ReportThread            # subclase QThread para PDF
-from .analysis_worker import AnalysisWorker          # QObject movido a QThread
+from config.constants      import *  # DetectionStatus, DetectionMode, colors, MENU_* consts, DEVICE, etc.
+from workers.inference_thread         import InferenceThread         # hilo dedicado LIVE
+from .components  import DetectionBox, DraggableMenu, CustomTooltip
+from workers.report_thread   import ReportThread            # subclase QThread para PDF
+from workers.analysis_worker import AnalysisWorker          # QObject movido a QThread
 from train.model      import MultimodalFasterRCNN_EfficientB0
 
 
@@ -297,7 +297,7 @@ class OverlayGraphicsView(QGraphicsView):
         if locked:
             tip = "Cambio de modo bloqueado: ejecución iniciada o capturas realizadas. Cierra la ejecución para cambiar."
         if self._limit_reached:
-            tip = LIMIT_REACHED
+            tip = DetectionStatus.LIMIT_REACHED.value
         self.mode_button.setToolTip(tip)
 
     def hide_menu(self):
@@ -361,7 +361,7 @@ class OverlayGraphicsView(QGraphicsView):
     def resume_detection(self):
         """Reanuda creando un hilo LIVE nuevo si es necesario."""
         if self._limit_reached:
-            QMessageBox.information(self, "Aviso", LIMIT_REACHED)
+            QMessageBox.information(self, "Aviso", DetectionStatus.DetectionStatus.LIMIT_REACHED.value.value)
             return
         if (self.live_thread is None) or (self.live_thread.isFinished()):
             self.live_thread = InferenceThread(self.model, interval_ms=350, parent=None)
@@ -380,7 +380,7 @@ class OverlayGraphicsView(QGraphicsView):
 
     def toggle_detection(self):
         if self._limit_reached:
-            QMessageBox.information(self, "Aviso", LIMIT_REACHED)
+            QMessageBox.information(self, "Aviso", DetectionStatus.LIMIT_REACHED.value)
             return
         if self.detection_mode != DetectionMode.LIVE:
             return
@@ -411,7 +411,7 @@ class OverlayGraphicsView(QGraphicsView):
 
     def toggle_mode(self):
         if self._limit_reached:
-            QMessageBox.information(self, "Aviso", LIMIT_REACHED)
+            QMessageBox.information(self, "Aviso", DetectionStatus.LIMIT_REACHED.value)
             return
         if self._mode_locked():
             QMessageBox.information(
@@ -451,7 +451,7 @@ class OverlayGraphicsView(QGraphicsView):
     # ---------- AUDIT ----------
     def capture_audit_screen(self):
         if self._limit_reached:
-            QMessageBox.information(self, "Aviso", LIMIT_REACHED)
+            QMessageBox.information(self, "Aviso", DetectionStatus.LIMIT_REACHED.value)
             return
         if self.detection_mode != DetectionMode.AUDIT:
             return
@@ -812,7 +812,7 @@ class OverlayGraphicsView(QGraphicsView):
                 self.pause_detection()
 
             # Estado visible y bloqueo de controles principales según modo
-            self.update_status(LIMIT_REACHED)
+            self.update_status(DetectionStatus.LIMIT_REACHED.value)
             if self.detection_mode == DetectionMode.LIVE:
                 self.pause_button.setEnabled(False)
                 self.pause_button.setIcon(QIcon(self.icon_play_disabled.pixmap(BUTTON_ICON_SIZE, BUTTON_ICON_SIZE)))
@@ -822,5 +822,5 @@ class OverlayGraphicsView(QGraphicsView):
 
             self.mode_button.setEnabled(False)  # no se puede cambiar de modo
             self.flash_border()
-            QMessageBox.information(self, "Aviso", LIMIT_REACHED)
+            QMessageBox.information(self, "Aviso", DetectionStatus.LIMIT_REACHED.value)
         

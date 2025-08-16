@@ -1,6 +1,14 @@
 # analysis_worker.py
 from __future__ import annotations
-from typing import List, Tuple, Sequence, Any
+from typing import List, Tuple, Sequence, Any, Dict
+import os, json
+
+from config.constants import DOWNSCALE_FOR_DETECT, OCR_BATCH_SIZE, OCR_MAX_NEW_TOKENS, OCR_NUM_BEAMS, TESSERACT_TIMEOUT_PER_ROI, TROCR_DIR, USE_TROCR_DEFAULT
+
+# 🔧 BLOQUEA backends TF/Flax (por si acaso) y evita paralelismo ruidoso de tokenizers
+os.environ.setdefault("TRANSFORMERS_NO_TF", "1")
+os.environ.setdefault("TRANSFORMERS_NO_FLAX", "1")
+os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
 import numpy as np
 import cv2
@@ -11,15 +19,15 @@ from PyQt6.QtCore import QObject, pyqtSignal, pyqtSlot
 from torchvision.transforms import Compose, Resize, ToTensor
 from torchvision.transforms.functional import to_tensor
 
-# NEW: Hugging Face TrOCR
-from transformers import VisionEncoderDecoderModel, TrOCRProcessor
+# ⛔️ No importes más módulos de transformers aquí. Sólo se hará dentro de _init_trocr()
+#     y evitando por completo cualquier *ImageProcessor*.
 
 # Constantes del proyecto
 try:
-    from app.constants import CONFIDENCE_THRESHOLD, LABELS, DEVICE
+    from config.constants import CONFIDENCE_THRESHOLD, LABELS, DEVICE
 except Exception:
     try:
-        from .constants import CONFIDENCE_THRESHOLD, LABELS, DEVICE
+        from config.constants import CONFIDENCE_THRESHOLD, LABELS, DEVICE
     except Exception:
         CONFIDENCE_THRESHOLD = 0.5
         LABELS = {0: "Unknown"}
@@ -27,31 +35,77 @@ except Exception:
 
 from train.model import MultimodalFasterRCNN_EfficientB0
 
-# ───────── Ajustes coherentes con LIVE ─────────
-DOWNSCALE_FOR_DETECT = 0.75         # igual que en worker.py  (:contentReference[oaicite:2]{index=2})
-TESSERACT_TIMEOUT_PER_ROI = 1.2     # s
 
-# ───────── OCR TrOCR (config) ─────────
-USE_TROCR_DEFAULT   = True                         # activar TrOCR por defecto
-TROCR_DIR           = "./trocr-ui-small-ultra"     # carpeta guardada al entrenar
-OCR_MAX_NEW_TOKENS  = 32
-OCR_NUM_BEAMS       = 1                            # 1 = rápido
-OCR_BATCH_SIZE      = 16                           # lote de ROIs
-OCR_PAD_TO_MULTIPLE = None                         # None: que decida el processor
+
+# ───────── Preprocesado manual (sin Processor) ─────────
+def _load_preproc_cfg(model_dir: str) -> Dict[str, Any]:
+    cfg_path = os.path.join(model_dir, "preprocessor_config.json")
+    params = {
+        "do_resize": True,
+        "size": {"height": 384, "width": 384},
+        "resample": 2,             # PIL.BILINEAR
+        "do_rescale": True,
+        "rescale_factor": 1.0/255.0,
+        "do_normalize": True,
+        "image_mean": [0.5, 0.5, 0.5],
+        "image_std":  [0.5, 0.5, 0.5],
+    }
+    try:
+        with open(cfg_path, "r", encoding="utf-8") as f:
+            loaded = json.load(f)
+        params.update(loaded or {})
+    except Exception:
+        pass
+    # normaliza estructura de size
+    size = params.get("size", {})
+    if isinstance(size, int):
+        params["size"] = {"height": size, "width": size}
+    elif isinstance(size, dict):
+        h = size.get("height", size.get("shortest_edge", 384))
+        w = size.get("width",  size.get("shortest_edge", 384))
+        params["size"] = {"height": int(h), "width": int(w)}
+    else:
+        params["size"] = {"height": 384, "width": 384}
+    return params
+
+def _preprocess_pils(pils: List[Image.Image], params: Dict[str, Any]) -> torch.Tensor:
+    H = int(params["size"]["height"])
+    W = int(params["size"]["width"])
+    do_resize    = bool(params.get("do_resize", True))
+    do_rescale   = bool(params.get("do_rescale", True))
+    do_normalize = bool(params.get("do_normalize", True))
+    rescale_k    = float(params.get("rescale_factor", 1.0/255.0))
+    mean = np.array(params.get("image_mean", [0.5,0.5,0.5]), dtype=np.float32)
+    std  = np.array(params.get("image_std",  [0.5,0.5,0.5]), dtype=np.float32)
+
+    arrs = []
+    for im in pils:
+        if im.mode != "RGB":
+            im = im.convert("RGB")
+        if do_resize:
+            im = im.resize((W, H), Image.BILINEAR)
+        arr = np.asarray(im).astype(np.float32)
+        if do_rescale:
+            arr *= rescale_k
+        if do_normalize:
+            arr = (arr - mean) / std
+        arr = np.transpose(arr, (2,0,1))  # (C,H,W)
+        arrs.append(arr)
+    x = torch.from_numpy(np.stack(arrs, axis=0))  # (B,3,H,W)
+    return x
 
 class AnalysisWorker(QObject):
     """
     Ejecuta análisis por lotes para AUDIT:
       - carga el modelo en este hilo
-      - por cada imagen: detector -> ROIs -> OCR por ROI (TrOCR) -> clasificación -> resultados
-    Cancelación: request_stop() hace que se aborte entre pasos.
+      - por cada imagen: detector -> ROIs -> OCR por ROI (TrOCR manual) -> clasificación
     """
     finished = pyqtSignal(list)   # lista de (PIL.Image, detecciones)
     error    = pyqtSignal(str)
 
     def __init__(self, images: Sequence[Image.Image], device: str, checkpoint_path: str, num_classes: int = 15):
         super().__init__(None)
-        self.images          = list(images)   # lista de PIL.Image (RGB)
+        self.images          = list(images)   # PIL.Image (RGB)
         self.device          = device or DEVICE
         self.checkpoint_path = checkpoint_path
         self.num_classes     = num_classes
@@ -59,10 +113,11 @@ class AnalysisWorker(QObject):
 
         self._tf_crop = Compose([Resize((224, 224)), ToTensor()])
 
-        # NEW: estado OCR
+        # Estado OCR
         self.use_trocr: bool = USE_TROCR_DEFAULT
-        self._ocr_model: VisionEncoderDecoderModel | None = None
-        self._ocr_proc: TrOCRProcessor | None = None
+        self._ocr_model = None   # VisionEncoderDecoderModel
+        self._tok       = None   # AutoTokenizer
+        self._pparams   = None   # dict con mean/std/size…
 
     # -------- control --------
     @pyqtSlot()
@@ -73,10 +128,10 @@ class AnalysisWorker(QObject):
     @pyqtSlot()
     def run(self):
         try:
-            # 0) Carga OCR (antes del detector para fallar rápido si no hay modelo)
+            # 0) Carga OCR TrOCR (manual y con fallback)
             self._init_trocr()
 
-            # 1) Carga modelo detector+MM en este hilo
+            # 1) Carga detector + MM en este hilo
             model = MultimodalFasterRCNN_EfficientB0(num_classes=self.num_classes).to(self.device)
             checkpoint = torch.load(self.checkpoint_path, map_location=self.device)
             model.load_state_dict(checkpoint)
@@ -99,31 +154,64 @@ class AnalysisWorker(QObject):
 
     # -------- OCR init --------
     def _init_trocr(self):
-        """Carga TrOCR si está disponible; si falla, desactiva y deja Tesseract como fallback."""
+        """
+        Carga TrOCR sin usar ningún *ImageProcessor* de transformers:
+        - VisionEncoderDecoderModel
+        - AutoTokenizer (intenta FAST primero; si no, SLOW → requiere sentencepiece)
+        - Preprocesado de pixel_values hecho a mano leyendo preprocessor_config.json
+        """
         if not self.use_trocr:
             return
         try:
-            self._ocr_proc  = TrOCRProcessor.from_pretrained(TROCR_DIR)
-            self._ocr_model = VisionEncoderDecoderModel.from_pretrained(TROCR_DIR).to(self.device)
-            # por seguridad, fija ids si faltan en config
-            if self._ocr_model.config.decoder_start_token_id is None:
-                self._ocr_model.config.decoder_start_token_id = self._ocr_proc.tokenizer.bos_token_id
-            if self._ocr_model.config.pad_token_id is None:
-                self._ocr_model.config.pad_token_id = self._ocr_proc.tokenizer.pad_token_id
+            # Import LAZY limitando módulos
+            from transformers import VisionEncoderDecoderModel, AutoTokenizer
+
+            # modelo desde carpeta local
+            self._ocr_model = VisionEncoderDecoderModel.from_pretrained(
+                TROCR_DIR, local_files_only=True
+            ).to(self.device)
             self._ocr_model.eval()
+
+            # 🔹 1º intento: tokenizer RÁPIDO (no requiere sentencepiece)
+            try:
+                self._tok = AutoTokenizer.from_pretrained(
+                    TROCR_DIR, use_fast=True, local_files_only=True
+                )
+            except Exception as e_fast:
+                # 🔹 2º intento: tokenizer LENTO (sí requiere sentencepiece)
+                try:
+                    self._tok = AutoTokenizer.from_pretrained(
+                        TROCR_DIR, use_fast=False, local_files_only=True
+                    )
+                except Exception as e_slow:
+                    print(
+                        "[analysis] ⚠️ No se pudo cargar el tokenizer (fast ni slow). "
+                        "Si vuelves a intentar el lento necesitas instalar 'sentencepiece':\n"
+                        "    pip install sentencepiece\n"
+                        f"Fast error: {e_fast}\nSlow error: {e_slow}"
+                    )
+                    raise
+
+            # carga parámetros de preprocesado
+            self._pparams = _load_preproc_cfg(TROCR_DIR)
+            # ids de seguridad
+            if self._ocr_model.config.decoder_start_token_id is None:
+                self._ocr_model.config.decoder_start_token_id = getattr(self._tok, "bos_token_id", None)
+            if self._ocr_model.config.pad_token_id is None:
+                self._ocr_model.config.pad_token_id = getattr(self._tok, "pad_token_id", None)
+
+            print("[analysis] TrOCR cargado (preprocess manual; tokenizer fast si estaba disponible).")
+
         except Exception as e:
-            print(f"[analysis_worker] ⚠️ No se pudo cargar TrOCR en '{TROCR_DIR}': {e}\nFallback a Tesseract.")
+            print(f"[analysis] ⚠️ No se pudo cargar TrOCR en '{TROCR_DIR}': {e}\n[analysis] Fallback a Tesseract.")
             self.use_trocr = False
             self._ocr_model = None
-            self._ocr_proc = None
+            self._tok = None
+            self._pparams = None
 
     # -------- una imagen --------
     def _process_single(self, model, pil_img: Image.Image):
-        """
-        Replica la lógica de worker.InferenceThread para una sola imagen.
-        Devuelve: [((x1,y1,x2,y2), label:str, score:float, text:str), ...]
-        """
-        # Asegura RGB
+        """Devuelve: [((x1,y1,x2,y2), label:str, score:float, text:str), ...]"""
         if pil_img.mode != "RGB":
             pil_img = pil_img.convert("RGB")
         frame = np.array(pil_img)[:, :, :3]
@@ -149,11 +237,7 @@ class AnalysisWorker(QObject):
             return []
 
         # 3) OCR por ROI (batch TrOCR o fallback Tesseract)
-        rois = []
-        for (x1, y1, x2, y2) in boxes:
-            roi = frame[y1:y2, x1:x2]
-            rois.append(roi)
-
+        rois = [frame[y1:y2, x1:x2] for (x1, y1, x2, y2) in boxes]
         texts: List[str] = self._ocr_rois(rois)
 
         # 4) Clasificación multimodal
@@ -161,7 +245,7 @@ class AnalysisWorker(QObject):
         results = self._build_results(boxes, pred_labels, scores, texts)
         return results
 
-    # -------- helpers (idénticos a LIVE + OCR batch) --------
+    # -------- helpers --------
     @torch.no_grad()
     def _run_detector(self, model, pil_img: Image.Image):
         return model.detector([to_tensor(pil_img).to(self.device)])[0]
@@ -174,11 +258,8 @@ class AnalysisWorker(QObject):
 
         for box in detections['boxes'].cpu():
             x1, y1, x2, y2 = box.tolist()
-            # reescala a tamaño original si se redujo
             x1 = int(x1 * sx); y1 = int(y1 * sy)
             x2 = int(x2 * sx); y2 = int(y2 * sy)
-
-            # sanea límites
             x1 = max(0, min(x1, frame.shape[1]-1))
             x2 = max(0, min(x2, frame.shape[1]-1))
             y1 = max(0, min(y1, frame.shape[0]-1))
@@ -193,11 +274,10 @@ class AnalysisWorker(QObject):
         return boxes_out, crops
 
     def _ocr_rois(self, rois_bgr: List[np.ndarray]) -> List[str]:
-        """OCR por lotes: usa TrOCR si está disponible; si no, Tesseract."""
-        if self.use_trocr and self._ocr_model is not None and self._ocr_proc is not None:
+        """OCR por lotes: TrOCR manual si está disponible; si no, Tesseract."""
+        if self.use_trocr and self._ocr_model is not None and self._tok is not None and self._pparams is not None:
             texts: List[str] = []
             self._ocr_model.eval()
-            # procesa en lotes
             for i in range(0, len(rois_bgr), OCR_BATCH_SIZE):
                 batch = rois_bgr[i:i+OCR_BATCH_SIZE]
                 pil_list = []
@@ -207,19 +287,18 @@ class AnalysisWorker(QObject):
                     else:
                         rgb = cv2.cvtColor(roi, cv2.COLOR_BGR2RGB)
                         pil_list.append(Image.fromarray(rgb))
-                enc = self._ocr_proc(images=pil_list, return_tensors="pt", padding=True, pad_to_multiple_of=OCR_PAD_TO_MULTIPLE)
-                pixel_values = enc["pixel_values"].to(self.device)
+                pixel_values = _preprocess_pils(pil_list, self._pparams).to(self.device)
                 gen = self._ocr_model.generate(
                     pixel_values=pixel_values,
                     max_new_tokens=OCR_MAX_NEW_TOKENS,
                     num_beams=OCR_NUM_BEAMS,
                     early_stopping=True
                 )
-                preds = self._ocr_proc.batch_decode(gen, skip_special_tokens=True)
+                preds = self._tok.batch_decode(gen, skip_special_tokens=True)
                 texts.extend([p.strip() for p in preds])
             return texts
         else:
-            # Fallback: Tesseract (lo que tenías)
+            # Fallback: Tesseract
             out = []
             for roi in rois_bgr:
                 if roi is None or roi.size == 0:
