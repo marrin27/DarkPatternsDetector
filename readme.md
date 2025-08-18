@@ -27,13 +27,13 @@
 ├─ gui/
 │ ├─ components.py
 │ └─ overlay_view.py
-├─ workers/
-│ ├─ analysis_worker.py
-│ ├─ inference_thread.py
-│ └─ report_thread.py
+├─ inference/
+│ ├─ audit_worker.py
+│ └─ vigilance_thread.py
 ├─ report/
+│ ├─ NotoSans-Regular.ttf
 │ ├─ pdf_report.py
-│ └─ NotoSans-Regular.ttf
+│ └─ report_thread.py
 ├─ train/
 │ ├─ datasets.py
 │ ├─ model.py
@@ -122,7 +122,3 @@ Agradecimientos a PyTorch, OCR Tesseract y la comunidad PyQt.
 
 Este README es solo un fragmento: añade badges, changelog y FAQ según tus necesidades.
 
-css
-Copiar código
-
-Puedes copiar y guardar este contenido como `readme.md`. Si necesitas que se suba a otra rama o que se confirme el commit, avísame.
