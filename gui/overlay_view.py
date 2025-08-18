@@ -18,10 +18,10 @@ from PyQt6.QtWidgets import (
 )
 
 from config.constants      import *  # DetectionStatus, DetectionMode, colors, MENU_* consts, DEVICE, etc.
-from workers.vigilance_thread         import VigilanceThread         # hilo dedicado LIVE
+from inference.vigilance_thread         import VigilanceThread         # hilo dedicado LIVE
 from .components  import DetectionBox, DraggableMenu, CustomTooltip
 from report.report_thread   import ReportThread            # subclase QThread para PDF
-from workers.audit_worker import AuditWorker          # QObject movido a QThread
+from inference.audit_worker import AuditWorker          # QObject movido a QThread
 from train.model      import MultimodalFasterRCNN_EfficientB0
 
 
