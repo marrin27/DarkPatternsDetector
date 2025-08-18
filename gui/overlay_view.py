@@ -18,10 +18,10 @@ from PyQt6.QtWidgets import (
 )
 
 from config.constants      import *  # DetectionStatus, DetectionMode, colors, MENU_* consts, DEVICE, etc.
-from workers.inference_thread         import InferenceThread         # hilo dedicado LIVE
+from workers.vigilance_thread         import VigilanceThread         # hilo dedicado LIVE
 from .components  import DetectionBox, DraggableMenu, CustomTooltip
-from workers.report_thread   import ReportThread            # subclase QThread para PDF
-from workers.analysis_worker import AnalysisWorker          # QObject movido a QThread
+from report.report_thread   import ReportThread            # subclase QThread para PDF
+from workers.audit_worker import AuditWorker          # QObject movido a QThread
 from train.model      import MultimodalFasterRCNN_EfficientB0
 
 
@@ -67,7 +67,7 @@ class OverlayGraphicsView(QGraphicsView):
         self._cap_events    = 0       # nº capturas AUDIT
 
         # LIVE (hilo dedicado, creación perezosa)
-        self.live_thread: InferenceThread | None = None
+        self.live_thread: VigilanceThread | None = None
 
         # Hilos secundarios
         self._analysis_thread: QThread | None = None
@@ -364,7 +364,7 @@ class OverlayGraphicsView(QGraphicsView):
             QMessageBox.information(self, "Aviso", DetectionStatus.DetectionStatus.LIMIT_REACHED.value.value)
             return
         if (self.live_thread is None) or (self.live_thread.isFinished()):
-            self.live_thread = InferenceThread(self.model, interval_ms=350, parent=None)
+            self.live_thread = VigilanceThread(self.model, interval_ms=350, parent=None)
             self.live_thread.result_ready.connect(self.on_detections_ready)
             self.live_thread.error.connect(lambda m: print(f"[LIVE ERROR] {m}"))
             self.live_thread.started.connect(lambda: _log("LiveThread started"))
@@ -522,7 +522,7 @@ class OverlayGraphicsView(QGraphicsView):
         self._analysis_thread.started.connect(lambda: _log("AnalysisThread started"))
         self._analysis_thread.finished.connect(lambda: _log("AnalysisThread finished"))
 
-        self._analysis_worker = AnalysisWorker(
+        self._analysis_worker = AuditWorker(
             images=self.audit_captures.copy(),
             device=DEVICE,
             checkpoint_path="model.pth",
