@@ -1,5 +1,11 @@
 # report_worker.py
 from PyQt6 import QtCore
+from PIL import Image
+
+def _ensure_rgb(pil_img):
+    """Garantiza que la imagen esté en modo RGB (sin alfa, sin paletas)."""
+    return pil_img if pil_img.mode == "RGB" else pil_img.convert("RGB")
+
 
 class ReportThread(QtCore.QThread):
     finished = QtCore.pyqtSignal(str)   # path del PDF
@@ -8,7 +14,11 @@ class ReportThread(QtCore.QThread):
     def __init__(self, informe_data, filepath, mode, parent=None):
         super().__init__(parent)
         self.setObjectName("ReportThread")
-        self._data = list(informe_data)    # datos simples; evita QObjects
+        # Normaliza cada (imagen, detecciones): imagen en RGB y copias superficiales
+        self._data = [
+            (_ensure_rgb(img.copy()), (det.copy() if hasattr(det, "copy") else det))
+            for (img, det) in informe_data
+        ]
         self._path = str(filepath)
         self._stop = False
         self.detection_mode = mode

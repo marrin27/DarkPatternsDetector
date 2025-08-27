@@ -1,4 +1,4 @@
-
+# components.py
 """
 Componentes gráficos reutilizables para la interfaz de detección de dark patterns.
 """
@@ -7,7 +7,7 @@ from __future__ import annotations
 from typing import Optional
 
 from PyQt6.QtCore import Qt, QPoint, QRect, QRectF, pyqtSignal
-from PyQt6.QtGui  import QBrush, QColor, QPen, QPainter
+from PyQt6.QtGui  import QBrush, QColor, QPen, QPainter, QGuiApplication
 from PyQt6.QtWidgets import (
     QApplication, QGraphicsRectItem, QWidget, QLabel, QCheckBox, QHBoxLayout
 )
@@ -16,14 +16,6 @@ from config.constants import (
     BORDER_COLOR, BOX_BG_COLOR, HOVER_COLOR, LABELS, LABEL_DESCRIPTIONS,
     PRIMARY_COLOR, PRIMARY_COLOR_H, TOOLTIP_BG_COLOR, TOOLTIP_BORDER, TOOLTIP_FONT
 )
-
-# ----------------------------------------------------------------------
-
-def _get_label(idx: int) -> str:
-    return LABELS.get(idx, "Sin etiqueta")
-
-def _get_label_desc(idx: int) -> str:
-    return LABEL_DESCRIPTIONS.get(idx, "")
 
 # ----------------------------------------------------------------------
 
@@ -54,7 +46,7 @@ class DetectionBox(QGraphicsRectItem):
         self.ocr_text    = ocr_text or ""
         self._hover      = False
         self.view        = view
-        self.setToolTip("")  # NEW: desactiva QToolTip nativo; solo usamos CustomTooltip del overlay
+        self.setToolTip("")  # Usamos CustomTooltip del overlay, no el QToolTip nativo
 
         DetectionBox.all_boxes.append(self)
 
@@ -157,22 +149,29 @@ class DraggableMenu(QWidget):
 # ----------------------------------------------------------------------
 
 class CustomTooltip(QLabel):
-    """Tooltip avanzado con borde ámbar."""
+    """
+    Tooltip avanzado con borde ámbar y posicionamiento robusto:
+    - Nunca se sale de la pantalla (usa availableGeometry por monitor).
+    - Selecciona arriba/abajo/derecha/izquierda en ese orden preferente.
+    - Si ninguna posición cabe al 100%, elige la de mayor área visible y
+      la clampa dentro del área disponible del monitor.
+    """
+    GAP = 8           # separación respecto al elemento origen
+    MARGIN = 2        # margen de seguridad al borde de pantalla
+
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowFlags(
-            Qt.WindowType.ToolTip | Qt.WindowType.FramelessWindowHint
-        )
+        self.setWindowFlags(Qt.WindowType.ToolTip | Qt.WindowType.FramelessWindowHint)
         self.setWordWrap(True)
         self.setStyleSheet(f"""
             QLabel {{
                 background: {TOOLTIP_BG_COLOR};
                 color: #fff8e1;
-                border: 2px solid {TOOLTIP_BORDER};
+                border: 2px solid {TOOLTIP_BORDER.name()};
                 border-radius: 7px;
                 padding: 2px 11px;
                 font-size: 10pt;
-                font-family: {TOOLTIP_FONT};
+                font-family: "{TOOLTIP_FONT}";
                 min-width: 400px;
                 max-width: 800px;
             }}
@@ -182,23 +181,107 @@ class CustomTooltip(QLabel):
         """)
         self.hide()
 
+    # --------- helpers de geometría ----------
+    @staticmethod
+    def _rect_area(r: QRect) -> int:
+        return max(0, r.width()) * max(0, r.height())
+
+    @classmethod
+    def _intersection(cls, a: QRect, b: QRect) -> QRect:
+        x1 = max(a.left(),   b.left())
+        y1 = max(a.top(),    b.top())
+        x2 = min(a.right(),  b.right())
+        y2 = min(a.bottom(), b.bottom())
+        if x2 < x1 or y2 < y1:
+            return QRect(0, 0, 0, 0)
+        return QRect(x1, y1, x2 - x1 + 1, y2 - y1 + 1)
+
+    def _available_screen_rect(self, anchor: QRect) -> QRect:
+        """
+        Devuelve el rect 'availableGeometry' del monitor donde está el centro del anchor.
+        Fallbacks robustos: widget.screen() -> QGuiApplication.screenAt() -> primaryScreen()
+        """
+        # 1) Intentar con el monitor donde está el centro del rect preferente
+        center = anchor.center()
+        scr = QGuiApplication.screenAt(center)
+        if scr is None:
+            # 2) Intentar el screen asociado a este tooltip
+            scr = self.screen()
+        if scr is None:
+            # 3) Fallback: monitor principal
+            scr = QApplication.primaryScreen()
+        geo = scr.availableGeometry() if scr is not None else QApplication.primaryScreen().availableGeometry()
+        # Añadimos un margen de seguridad
+        return QRect(
+            geo.left()   + self.MARGIN,
+            geo.top()    + self.MARGIN,
+            geo.width()  - 2 * self.MARGIN,
+            geo.height() - 2 * self.MARGIN
+        )
+
+    def _candidate_positions(self, anchor: QRect, avail: QRect) -> list[QRect]:
+        """
+        Genera las 4 posiciones candidatas en orden preferente:
+        1) Arriba centrado
+        2) Abajo centrado
+        3) Derecha centrado verticalmente
+        4) Izquierda centrado verticalmente
+        """
+        w, h = self.width(), self.height()
+        cx = anchor.left() + (anchor.width() - w) // 2
+        # Arriba
+        above = QRect(cx, anchor.top() - h - self.GAP, w, h)
+        # Abajo
+        below = QRect(cx, anchor.bottom() + self.GAP, w, h)
+        # Derecha
+        right = QRect(anchor.right() + self.GAP, anchor.top() + (anchor.height() - h) // 2, w, h)
+        # Izquierda
+        left  = QRect(anchor.left() - w - self.GAP, anchor.top() + (anchor.height() - h) // 2, w, h)
+
+        return [above, below, right, left]
+
+    def _best_fit_rect(self, candidates: list[QRect], avail: QRect) -> QRect:
+        """
+        Selecciona la mejor colocación:
+        - Si alguna cabe completa en 'avail', elige la primera en orden.
+        - Si no, elige la de mayor intersección visible y luego la clampa dentro de 'avail'.
+        """
+        full_fits = [c for c in candidates if avail.contains(c)]
+        if full_fits:
+            return full_fits[0]
+
+        # Elegir por área visible máxima
+        best = candidates[0]
+        best_area = -1
+        for c in candidates:
+            inter = self._intersection(c, avail)
+            area = self._rect_area(inter)
+            if area > best_area:
+                best_area = area
+                best = c
+
+        # Clampear dentro de la pantalla disponible
+        x = min(max(best.left(),  avail.left()),  avail.right()  - best.width()  + 1)
+        y = min(max(best.top(),   avail.top()),   avail.bottom() - best.height() + 1)
+        return QRect(x, y, best.width(), best.height())
+
+    # --------- API pública ----------
     def show_tooltip(self, html: str, prefer_rect: QRect):
+        """
+        Muestra el tooltip usando el mejor acomodo posible según el rect de referencia
+        (prefer_rect) y el área disponible del monitor correspondiente.
+        """
         self.setText(html)
         self.adjustSize()
 
-        box     = prefer_rect
-        screen  = self.screen().geometry()
-        x       = int(box.left() + (box.width()  - self.width())  / 2)
-        y       = int(box.top()  - self.height() - 8)
+        # Rect disponible del monitor adecuado
+        avail = self._available_screen_rect(prefer_rect)
 
-        if x < screen.left() + 2:
-            x = screen.left() + 2
-        elif x + self.width() > screen.right() - 2:
-            x = screen.right() - self.width() - 2
-        if y < screen.top() + 2:
-            y = box.bottom() + 8
+        # Generar candidatos y escoger el mejor
+        candidates = self._candidate_positions(prefer_rect, avail)
+        chosen = self._best_fit_rect(candidates, avail)
 
-        self.move(x, y)
+        self.move(chosen.topLeft())
         self.show()
 
     def hide_tooltip(self):
@@ -294,4 +377,3 @@ class ModeToggle(QWidget):
         painter.drawRoundedRect(knob_rect, 6, 6)
 
         super().paintEvent(event)
-

@@ -27,7 +27,7 @@ DEVICE: torch.device = torch.device("cuda" if torch.cuda.is_available() else "cp
 # DETECCIÓN Y CLASIFICACIÓN
 # ============================================================
 # Umbral mínimo de confianza para aceptar una detección
-CONFIDENCE_THRESHOLD: float = 0.80
+CONFIDENCE_THRESHOLD: float = 0.10
 
 # Etiquetas de clases de dark patterns
 LABELS = {
@@ -75,6 +75,7 @@ class DetectionStatus(Enum):
     LIMIT_REACHED     = "🚫 Límite alcanzado."
     CLOSING           = "🔚 Cerrando..."
     AUDIT_ANALYSING   = "🔍 Analizando captura"
+    AUDIT_ERROR       = "❌ Error en captura"
 
 class DetectionMode(Enum):
     LIVE  = "Modo Vigilancia en Vivo"     # detección continua
@@ -85,10 +86,10 @@ class DetectionMode(Enum):
 # ============================================================
 
 # Número máximo de detecciones por ejecución
-MAX_DETECTIONS: int=50
+MAX_DETECTIONS: int=100
 
 # Escalado previo a la detección
-DOWNSCALE_FOR_DETECT: float = 0.75
+DOWNSCALE_FOR_DETECT: float = 0.9  # escala para detección (0.1 - 1.0]
 
 # Tiempo máximo de OCR por región (s)
 TESSERACT_TIMEOUT_PER_ROI: float = 5
@@ -114,7 +115,7 @@ PRIMARY_COLOR      = QColor(34, 113, 179, 200)
 PRIMARY_COLOR_H    = QColor(34, 113, 179, 230)
 SECONDARY_COLOR    = QColor(255, 193, 7, 255)  # ámbar
 HOVER_COLOR        = SECONDARY_COLOR
-BOX_BG_COLOR       = QColor(34, 113, 179, 60)
+BOX_BG_COLOR       = QColor(255, 193, 7, 60)
 
 # Menú y bordes
 MENU_COLOR         = PRIMARY_COLOR
@@ -135,8 +136,8 @@ TOOLTIP_FONT       = "Segoe UI, Arial, sans-serif"
 TOOLTIP_PAD_PX     = 6
 TOOLTIP_RADIUS     = 6
 
+# constants.py
 def global_stylesheet() -> str:
-    """Hoja de estilos global para tooltips."""
     return f"""
     QToolTip {{
         color: {TOOLTIP_FG_COLOR};
@@ -144,10 +145,11 @@ def global_stylesheet() -> str:
         border: 1px solid {TOOLTIP_BORDER.name()};
         padding: {TOOLTIP_PAD_PX}px;
         border-radius: {TOOLTIP_RADIUS}px;
-        font-family: {TOOLTIP_FONT};
+        font-family: "{TOOLTIP_FONT}";
         font-size: 11px;
     }}
     """
+
 
 # ============================================================
 # TIPOS DE DATOS
@@ -157,3 +159,30 @@ from PIL import Image
 BBox = Tuple[int, int, int, int]
 Detection = Tuple[BBox, str, float, str]        # ((x1,y1,x2,y2), label, score, text)
 InformeItem = Tuple[Image.Image, Sequence[Detection]]
+
+
+# ============================================================
+# INFORME: Configuración de render de imagen y maquetación
+# ============================================================
+
+_IMAGE_EMBED_FORMAT = "PNG"    # PNG RGB plano → evita “negativo”
+_PNG_COMPRESS_LEVEL = 6
+
+_GRID_STEP_PX_BASE  = 100
+_GRID_COLOR         = (210, 210, 210)
+_GRID_LABEL_COLOR   = (60, 60, 60)
+
+_ID_MIN_SIZE        = 16
+_ID_SCALE           = 0.032
+_ID_PAD             = 4
+
+_ROW_LINE_H         = 5.2
+_LANDSCAPE_RATIO    = 1.35   # si W/H > umbral → página apaisada
+
+_CONF_THRESHOLD = 0.50
+_MAX_DETECTIONS = 25
+_DOWNSCALE_FOR_DETECT = 1.0
+_TESS_TIMEOUT = 3  # segundos
+_OCR_BATCH_SIZE = 8
+_OCR_NUM_BEAMS = 4
+_OCR_MAX_NEW_TOKENS = 64

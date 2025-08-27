@@ -7,6 +7,8 @@ from typing import Dict, List, Sequence, Tuple, Optional
 
 from PIL import Image, ImageDraw, ImageFont
 
+from config.constants import _GRID_COLOR, _GRID_LABEL_COLOR, _GRID_STEP_PX_BASE, _ID_MIN_SIZE, _ID_PAD, _ID_SCALE, _IMAGE_EMBED_FORMAT, _LANDSCAPE_RATIO, _PNG_COMPRESS_LEVEL, _ROW_LINE_H
+
 # ──────────────────────────────────────────────────────────────────────────────
 # Dependencia externa para PDF
 # ──────────────────────────────────────────────────────────────────────────────
@@ -43,22 +45,7 @@ except Exception:
         LABELS = {0: "Unknown"}
         LABEL_DESCRIPTIONS = {0: "Sin descripción disponible."}
 
-# ──────────────────────────────────────────────────────────────────────────────
-# Configuración de render de imagen y maquetación
-# ──────────────────────────────────────────────────────────────────────────────
-_IMAGE_EMBED_FORMAT = "PNG"    # PNG RGB plano → evita “negativo”
-_PNG_COMPRESS_LEVEL = 6
 
-_GRID_STEP_PX_BASE  = 100
-_GRID_COLOR         = (210, 210, 210)
-_GRID_LABEL_COLOR   = (60, 60, 60)
-
-_ID_MIN_SIZE        = 16
-_ID_SCALE           = 0.032
-_ID_PAD             = 4
-
-_ROW_LINE_H         = 5.2
-_LANDSCAPE_RATIO    = 1.35   # si W/H > umbral → página apaisada
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Clase PDF base con helpers de tipografía y saneado de texto

@@ -1,0 +1,33 @@
+
+Ok vamos a mejorar la velocidad del modo auditoria.
+
+-Nada más se hace una captura, el hilo de auditoria EMPIEZA YA a hacer la inferencia sobre la captura, y no justo al darle al informe, como esta actualmente. 
+
+-Se podría hacer uso de un threadPool para ello para mejorar todavia más la inferencia.
+
+-El hilo principal es asíncrono respecto al hilo/s de auditoria. Podrás hacer las capturas cuando quieras, y el/los hilo/s ira/n procesando en orden las capturas que lleve hasta el momento (como si estuvieran en cola). 
+
+-El informe no se podrá generar hasta que se hayan procesado todas las capturas que se hayan hecho hasta ese momento.
+
+
+!python train.py \
+  --image_root /content/drive/MyDrive/darkpatterns/images \
+  --ann /content/drive/MyDrive/darkpatterns/train_darkpatterns_multimodal.json \
+  --val_split 0.20 \
+  --image_size 512 \
+  --text_encoder bert-base-uncased \
+  --max_text_len 256 \
+  --text_context 0.35 \
+  --text_dropout 0.20 \
+  --strong_aug \
+  --aug_strength 0.30 \
+  --post_erase_p 0.05 \
+  --sampler balance \
+  --loss cbce --cb_beta 0.9997 \
+  --use_logit_adj --tau_start 0.8 --tau_end 0.2 \
+  --epochs 160 --batch_size 16 --workers 2 \
+  --lr 4e-4 --weight_decay 0.01 \
+  --amp \
+  --swa --swa_start 0.75 \
+  --monitor macroF1 --patience 30 --min_delta 0.001 \
+  --out runs/model.pth

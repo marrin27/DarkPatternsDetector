@@ -1,233 +1,120 @@
+# model.py
+# -*- coding: utf-8 -*-
+from __future__ import annotations
 import torch
 import torch.nn as nn
-from torchvision.models import efficientnet_b0, EfficientNet_B0_Weights
-from transformers import DistilBertModel, DistilBertTokenizer
-import torchvision
-from torchvision.models.detection.roi_heads import RoIHeads
-from torchvision.models.detection.rpn import AnchorGenerator
-from torchvision.ops import MultiScaleRoIAlign
-from transformers import BertModel, BertTokenizer
-from torchvision.models import efficientnet_b0
 import torch.nn.functional as F
-
+import torchvision
+from torchvision.models import efficientnet_b0, EfficientNet_B0_Weights
+from transformers import AutoModel, AutoTokenizer  # <- Soporta BERT/mBERT/XLM-R
 
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
-class MultimodalHead(nn.Module):
-    """
-    Cabeza multimodal que combina características visuales y textuales.
-    """
-    def __init__(self, visual_dim, text_dim, num_classes):
-        """
-        Inicializa la cabeza multimodal con dimensiones de entrada y salida.
-        """
-        super().__init__()
-        self.text_encoder = BertModel.from_pretrained("bert-base-multilingual-cased")
-        for param in self.text_encoder.parameters():
-            param.requires_grad = False
-        self.tokenizer = BertTokenizer.from_pretrained("bert-base-multilingual-cased", use_safetensors=False)
-        self.fc = nn.Linear(visual_dim + text_dim, num_classes)
 
-    def forward(self, roi_feats, texts):
-        """
-        Combina características visuales y textuales para generar predicciones.
-        """
-        tokens = self.tokenizer(texts, padding=True, truncation=True, return_tensors="pt", max_length=128)
-        input_ids = tokens.input_ids.to(roi_feats.device)
-        attention_mask = tokens.attention_mask.to(roi_feats.device)
-        text_feats = self.text_encoder(input_ids=input_ids, attention_mask=attention_mask).pooler_output
-
-        if text_feats.size(0) != roi_feats.size(0):
-            min_len = min(text_feats.size(0), roi_feats.size(0))
-            roi_feats = roi_feats[:min_len]
-            text_feats = text_feats[:min_len]
-
-        combined = torch.cat([roi_feats, text_feats], dim=1)
-        return self.fc(combined)
-
-class EfficientNetBackbone(nn.Module):
-    def __init__(self):
-        super().__init__()
-        base_model = efficientnet_b0(weights="DEFAULT")
-        self.features = base_model.features
-        self.out_channels = 1280  # final feature map dim from efficientnet_b0
-
-    def forward(self, x):
-        return {"0": self.features(x)}
-
-
-
-class MultimodalDarkPatternDetector(nn.Module):
-    def __init__(self, num_classes=14):
-        super().__init__()
-
-        # === Vision backbone ===
-        backbone = efficientnet_b0(weights=EfficientNet_B0_Weights.IMAGENET1K_V1)
-        self.cnn = backbone.features
-        self.avgpool = nn.AdaptiveAvgPool2d((1, 1))
-
-        # === Text encoder (DistilBERT) ===
-        self.text_encoder = DistilBertModel.from_pretrained("distilbert-base-multilingual-cased")
-        self.text_proj = nn.Linear(768, 512)
-
-        # === Visual projection ===
-        self.visual_proj = nn.Linear(1280, 512)
-
-        # === Fusion and classifier ===
-        self.classifier = nn.Sequential(
-            nn.Linear(1024, 512),
-            nn.ReLU(),
-            nn.Linear(512, num_classes)
-        )
-
-    def forward(self, images, input_ids, attention_mask):
-        # images: [B, 3, H, W]
-        # input_ids, attention_mask: [B, T]
-
-        # Visual encoding
-        visual_feats = self.cnn(images)  # [B, 1280, H', W']
-        pooled = self.avgpool(visual_feats).squeeze(-1).squeeze(-1)  # [B, 1280]
-        visual_embeds = self.visual_proj(pooled)  # [B, 512]
-
-        # Textual encoding
-        text_out = self.text_encoder(input_ids=input_ids, attention_mask=attention_mask)
-        text_embeds = self.text_proj(text_out.last_hidden_state[:, 0, :])  # CLS token [B, 512]
-
-        # Fusion
-        fused = torch.cat([visual_embeds, text_embeds], dim=1)  # [B, 1024]
-        logits = self.classifier(fused)  # [B, num_classes]
-
-        return logits
-
-
-class MultimodalROIHead(nn.Module):
-    def __init__(self, visual_dim, text_model, num_classes):
-        super().__init__()
-        self.text_model = text_model
-        self.text_dim = text_model.config.hidden_size
-
-        self.visual_fc = nn.Sequential(
-            nn.AdaptiveAvgPool2d((1, 1)),
-            nn.Flatten(),
-            nn.Linear(visual_dim, 512),
-            nn.ReLU()
-        )
-
-        self.text_fc = nn.Sequential(
-            nn.Linear(self.text_dim, 512),
-            nn.ReLU()
-        )
-
-        self.fusion_fc = nn.Sequential(
-            nn.Linear(512 + 512, 256),
-            nn.ReLU(),
-            nn.Dropout(0.2)
-        )
-
-        self.classifier = nn.Linear(256, num_classes)
-
-    def forward(self, x):
-        # x = Tuple[features, proposals, image_shapes, text tokens]
-        features, proposals, image_shapes, box_features = x
-
-        # features: Tensor de visión extraído por RoIAlign
-        # box_features: diccionario con input_ids y attention_mask por ROI
-
-        visual_out = self.visual_fc(features)
-
-        input_ids = box_features["input_ids"]
-        attention_mask = box_features["attention_mask"]
-        text_outputs = self.text_model(input_ids=input_ids, attention_mask=attention_mask)
-        cls_embeddings = text_outputs.last_hidden_state[:, 0, :]  # [CLS]
-
-        text_out = self.text_fc(cls_embeddings)
-
-        fused = torch.cat([visual_out, text_out], dim=1)
-        fused = self.fusion_fc(fused)
-        return fused
-    
 class MultimodalFasterRCNN_EfficientB0(nn.Module):
     """
-    Modelo multimodal que combina Faster R-CNN con EfficientNet y BERT.
+    Clasificador multimodal por REGIÓN (ROI): imagen recortada + texto OCR.
+    - Visión: EfficientNet-B0 (últimos bloques finos).
+    - Texto: AutoModel/AutoTokenizer (BERT/mBERT/XLM-R).
+    - Fusión: concat visual(1280) + textual(H) -> MLP -> logits [B, C].
     """
-    def __init__(self, num_classes):
-        """
-        Inicializa el modelo con un detector Faster R-CNN, un codificador visual y un codificador de texto.
-        """
+    def __init__(
+        self,
+        num_classes: int,
+        text_model_name: str = "bert-base-uncased",
+        init_detector: bool = False,
+        text_dropout_p: float = 0.10,
+        text_max_len: int = 128
+    ):
         super().__init__()
-        # RPN de Faster R-CNN
-        self.detector = torchvision.models.detection.fasterrcnn_resnet50_fpn(
-            weights=torchvision.models.detection.FasterRCNN_ResNet50_FPN_Weights.DEFAULT
-        )
-        self.detector.eval()
 
-        # CNN para extraer características visuales por región
-        self.vision_encoder = efficientnet_b0(weights=EfficientNet_B0_Weights.DEFAULT).features
-        self.pool = torchvision.ops.RoIPool(output_size=(7, 7), spatial_scale=1 / 16)
+        # (Opcional) detector para auditoría full-image (no se usa en training ROI)
+        self.detector = None
+        if init_detector:
+            self.detector = torchvision.models.detection.fasterrcnn_resnet50_fpn(
+                weights=torchvision.models.detection.FasterRCNN_ResNet50_FPN_Weights.DEFAULT
+            )
+            self.detector.eval()
 
-        # BERT para codificar texto OCR
-        self.text_encoder = DistilBertModel.from_pretrained("distilbert-base-uncased")
-        self.tokenizer = DistilBertTokenizer.from_pretrained("distilbert-base-uncased")
+        # ===== Rama visual: EfficientNet-B0 =====
+        backbone = efficientnet_b0(weights=EfficientNet_B0_Weights.IMAGENET1K_V1)
+        self.vision_encoder = backbone.features          # [B, 1280, h', w']
+        self.visual_out_dim = 1280
+        # Congela y libera últimos 5 bloques (buena práctica con B0)
+        for p in self.vision_encoder.parameters():
+            p.requires_grad = False
+        for idx in [-5, -4, -3, -2, -1]:
+            for p in self.vision_encoder[idx].parameters():
+                p.requires_grad = True
 
-        # Cabeza multimodal: combina visión + texto
+        # ===== Rama textual: AutoModel (BERT/mBERT/XLM-R) =====
+        self.text_model_name = text_model_name
+        self.text_encoder = AutoModel.from_pretrained(text_model_name)
+        self.tokenizer = AutoTokenizer.from_pretrained(text_model_name, use_safetensors=False)
+        self.text_out_dim = self.text_encoder.config.hidden_size  # normalmente 768
+        self.max_len = int(text_max_len)
+
+        # FT parcial genérico: descongela pooler + últimas 6 capas
+        for p in self.text_encoder.parameters():
+            p.requires_grad = False
+        num_layers = getattr(self.text_encoder.config, "num_hidden_layers", 12)
+        unfreeze_from = max(0, num_layers - 6)
+        # pooler (si existe)
+        for name, p in self.text_encoder.named_parameters():
+            if "pooler" in name:
+                p.requires_grad = True
+        # encoder.layer[unfreeze_from:]
+        try:
+            layers = self.text_encoder.encoder.layer
+            for i in range(unfreeze_from, len(layers)):
+                for p in layers[i].parameters():
+                    p.requires_grad = True
+        except Exception:
+            for name, p in self.text_encoder.named_parameters():
+                if any(f"encoder.layer.{i}." in name for i in range(unfreeze_from, num_layers)):
+                    p.requires_grad = True
+
+        # Dropouts
+        self.text_dropout = nn.Dropout(p=text_dropout_p)
+        self.visual_dropout = nn.Dropout(p=0.10)
+
+        # ===== Cabeza multimodal =====
+        fusion_in = self.visual_out_dim + self.text_out_dim  # 1280 + 768
         self.mm_head = nn.Sequential(
-            nn.Linear(1280 + 768, 512),
-            nn.ReLU(),
+            nn.Linear(fusion_in, 1024),
+            nn.ReLU(inplace=True),
+            nn.BatchNorm1d(1024),
+            nn.Dropout(0.30),
+            nn.Linear(1024, 512),
+            nn.ReLU(inplace=True),
+            nn.Dropout(0.20),
             nn.Linear(512, num_classes)
         )
 
-    def forward(self, images, targets=None):
-        """
-        Realiza el paso hacia adelante para entrenamiento o inferencia.
-        """
-        if self.training:
-            # ENTRENAMIENTO
-            _ = self.detector(images, targets)
+    @torch.no_grad()
+    def forward(self, images):
+        if self.detector is None:
+            raise RuntimeError("Detector no inicializado. Use --init-detector si lo necesita.")
+        return self.detector(images)
 
-            images_tensor = torch.stack(images)
-            features = self.vision_encoder(images_tensor)
-            batch_outputs = []
+    def _encode_crops(self, crops_tensor: torch.Tensor) -> torch.Tensor:
+        feats = self.vision_encoder(crops_tensor)                 # [B, 1280, h', w']
+        pooled = F.adaptive_avg_pool2d(feats, (1, 1)).flatten(1)  # [B, 1280]
+        return self.visual_dropout(pooled)
 
-            for i in range(len(targets)):
-                boxes = targets[i]["boxes"]
-                if boxes.dim() == 3:
-                    boxes = boxes.squeeze(0)
-                boxes = boxes.to(device)
+    def _encode_texts(self, texts: list, device: torch.device) -> torch.Tensor:
+        enc = self.tokenizer(texts, padding=True, truncation=True,
+                             max_length=self.max_len, return_tensors="pt").to(device)
+        # CLS / <s> en posición 0 para BERT/Roberta/XLM-R
+        text_feats = self.text_encoder(**enc).last_hidden_state[:, 0, :]  # [B, H]
+        return self.text_dropout(text_feats)
 
-                texts = [str(t) for t in targets[i]["texts"]]
-                labels = targets[i]["labels"].to(device)
-
-                pooled_feats = self.pool(features[i].unsqueeze(0), [boxes])
-                pooled_feats = torch.nn.functional.adaptive_avg_pool2d(pooled_feats, (1, 1)).squeeze(-1).squeeze(-1)
-
-                encoding = self.tokenizer(texts, return_tensors="pt", padding=True, truncation=True)
-                encoding = {k: v.to(device) for k, v in encoding.items()}
-                text_feats = self.text_encoder(**encoding).last_hidden_state[:, 0, :]
-
-                concat_feats = torch.cat([pooled_feats.to(device), text_feats], dim=1)
-                logits = self.mm_head(concat_feats)
-                batch_outputs.append((logits, labels))
-
-            return batch_outputs
-
-        else:
-            # INFERENCIA (solo detección sin texto)
-            detections = self.detector(images)
-            return detections
-
-    def mm_infer(self, crops, texts):
-        """
-        Inferencia multimodal sobre regiones individuales.
-        """
-        self.eval()
-        crops_tensor = torch.stack(crops).to(device)
-        feats = self.vision_encoder(crops_tensor)
-        pooled = torch.nn.functional.adaptive_avg_pool2d(feats, (1, 1)).squeeze(-1).squeeze(-1)
-
-        encoding = self.tokenizer(texts, return_tensors="pt", padding=True, truncation=True)
-        encoding = {k: v.to(device) for k, v in encoding.items()}
-        text_feats = self.text_encoder(**encoding).last_hidden_state[:, 0, :]
-
-        concat = torch.cat([pooled, text_feats], dim=1)
-        logits = self.mm_head(concat)
+    def mm_infer(self, crops, texts: list, device: torch.device) -> torch.Tensor:
+        if isinstance(crops, list):
+            crops = torch.stack(crops, dim=0)
+        crops = crops.to(device)
+        visual = self._encode_crops(crops)
+        textual = self._encode_texts(texts, device)
+        fused = torch.cat([visual, textual], dim=1)
+        logits = self.mm_head(fused)
         return logits

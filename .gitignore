@@ -20,7 +20,7 @@
 *.bmp
 *.tiff
 *.gif
-
+*.spec
 # =======================
 # Carpetas de datos
 # =======================
@@ -29,6 +29,8 @@ datasets/
 captures/
 outputs/
 results/
+dist/
+build/
 tmp/
 temp/
 
