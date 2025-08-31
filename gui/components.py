@@ -150,14 +150,10 @@ class DraggableMenu(QWidget):
 
 class CustomTooltip(QLabel):
     """
-    Tooltip avanzado con borde ámbar y posicionamiento robusto:
-    - Nunca se sale de la pantalla (usa availableGeometry por monitor).
-    - Selecciona arriba/abajo/derecha/izquierda en ese orden preferente.
-    - Si ninguna posición cabe al 100%, elige la de mayor área visible y
-      la clampa dentro del área disponible del monitor.
+    Tooltip avanzado con borde ámbar y posicionamiento robusto.
     """
-    GAP = 8           # separación respecto al elemento origen
-    MARGIN = 2        # margen de seguridad al borde de pantalla
+    GAP = 8
+    MARGIN = 2
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -197,21 +193,13 @@ class CustomTooltip(QLabel):
         return QRect(x1, y1, x2 - x1 + 1, y2 - y1 + 1)
 
     def _available_screen_rect(self, anchor: QRect) -> QRect:
-        """
-        Devuelve el rect 'availableGeometry' del monitor donde está el centro del anchor.
-        Fallbacks robustos: widget.screen() -> QGuiApplication.screenAt() -> primaryScreen()
-        """
-        # 1) Intentar con el monitor donde está el centro del rect preferente
         center = anchor.center()
         scr = QGuiApplication.screenAt(center)
         if scr is None:
-            # 2) Intentar el screen asociado a este tooltip
             scr = self.screen()
         if scr is None:
-            # 3) Fallback: monitor principal
             scr = QApplication.primaryScreen()
         geo = scr.availableGeometry() if scr is not None else QApplication.primaryScreen().availableGeometry()
-        # Añadimos un margen de seguridad
         return QRect(
             geo.left()   + self.MARGIN,
             geo.top()    + self.MARGIN,
@@ -220,37 +208,18 @@ class CustomTooltip(QLabel):
         )
 
     def _candidate_positions(self, anchor: QRect, avail: QRect) -> list[QRect]:
-        """
-        Genera las 4 posiciones candidatas en orden preferente:
-        1) Arriba centrado
-        2) Abajo centrado
-        3) Derecha centrado verticalmente
-        4) Izquierda centrado verticalmente
-        """
         w, h = self.width(), self.height()
         cx = anchor.left() + (anchor.width() - w) // 2
-        # Arriba
         above = QRect(cx, anchor.top() - h - self.GAP, w, h)
-        # Abajo
         below = QRect(cx, anchor.bottom() + self.GAP, w, h)
-        # Derecha
         right = QRect(anchor.right() + self.GAP, anchor.top() + (anchor.height() - h) // 2, w, h)
-        # Izquierda
         left  = QRect(anchor.left() - w - self.GAP, anchor.top() + (anchor.height() - h) // 2, w, h)
-
         return [above, below, right, left]
 
     def _best_fit_rect(self, candidates: list[QRect], avail: QRect) -> QRect:
-        """
-        Selecciona la mejor colocación:
-        - Si alguna cabe completa en 'avail', elige la primera en orden.
-        - Si no, elige la de mayor intersección visible y luego la clampa dentro de 'avail'.
-        """
         full_fits = [c for c in candidates if avail.contains(c)]
         if full_fits:
             return full_fits[0]
-
-        # Elegir por área visible máxima
         best = candidates[0]
         best_area = -1
         for c in candidates:
@@ -259,28 +228,17 @@ class CustomTooltip(QLabel):
             if area > best_area:
                 best_area = area
                 best = c
-
-        # Clampear dentro de la pantalla disponible
         x = min(max(best.left(),  avail.left()),  avail.right()  - best.width()  + 1)
         y = min(max(best.top(),   avail.top()),   avail.bottom() - best.height() + 1)
         return QRect(x, y, best.width(), best.height())
 
     # --------- API pública ----------
     def show_tooltip(self, html: str, prefer_rect: QRect):
-        """
-        Muestra el tooltip usando el mejor acomodo posible según el rect de referencia
-        (prefer_rect) y el área disponible del monitor correspondiente.
-        """
         self.setText(html)
         self.adjustSize()
-
-        # Rect disponible del monitor adecuado
         avail = self._available_screen_rect(prefer_rect)
-
-        # Generar candidatos y escoger el mejor
         candidates = self._candidate_positions(prefer_rect, avail)
         chosen = self._best_fit_rect(candidates, avail)
-
         self.move(chosen.topLeft())
         self.show()
 
@@ -290,11 +248,7 @@ class CustomTooltip(QLabel):
 # ----------------------------------------------------------------------
 
 class ModeToggle(QWidget):
-    """
-    Toggle real (checkable) para alternar LIVE/AUDIT.
-    Clickable en *toda* el área del widget (no sólo en el checkbox interno).
-    Pensado para usarse en un QGraphicsProxyWidget fuera del menú.
-    """
+    """Toggle LIVE/AUDIT para usar en un QGraphicsProxyWidget externo."""
     toggled = pyqtSignal(bool)  # True => AUDIT, False => LIVE
 
     def __init__(self, parent=None):
@@ -303,7 +257,6 @@ class ModeToggle(QWidget):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
-        # Checkbox "lógico": nos sirve de estado y señal, pero no recibe el click
         self.switch = QCheckBox(self)
         self.switch.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.switch.setChecked(False)  # False=LIVE, True=AUDIT
@@ -319,7 +272,6 @@ class ModeToggle(QWidget):
         lay.addWidget(self.mode_label)
         lay.addWidget(self.switch, alignment=Qt.AlignmentFlag.AlignVCenter)
 
-        # Ocultamos el indicador por defecto del checkbox
         self.setStyleSheet("""
             QCheckBox::indicator { width: 0px; height: 0px; }
             QCheckBox { background: transparent; }
@@ -327,7 +279,6 @@ class ModeToggle(QWidget):
 
         self.setFixedSize(140, 28)
 
-    # API
     def set_mode(self, audit: bool):
         self.switch.blockSignals(True)
         self.switch.setChecked(audit)
@@ -335,12 +286,10 @@ class ModeToggle(QWidget):
         self.switch.blockSignals(False)
         self.update()
 
-    # Señal pública
     def _emit_toggled(self, state: int):
         self.mode_label.setText("AUDIT" if state else "LIVE")
         self.toggled.emit(bool(state))
 
-    # Interacción en toda el área
     def mousePressEvent(self, event):
         self.switch.setChecked(not self.switch.isChecked())
         self.update()
@@ -353,27 +302,20 @@ class ModeToggle(QWidget):
         else:
             super().keyPressEvent(event)
 
-    # Render del "switch" tipo píldora
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-
+        from PyQt6.QtCore import QRectF
         pill_rect = QRectF(self.width() - 58, 6, 48, 16)
-        # color depende del estado
         if self.switch.isChecked():
-            # AUDIT -> ámbar
-            bg = QColor(255, 193, 7, 220)
+            bg = QColor(255, 193, 7, 220)  # AUDIT
         else:
-            # LIVE -> azul primario
-            bg = QColor(34, 113, 179, 220)
+            bg = QColor(34, 113, 179, 220) # LIVE
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QBrush(bg))
         painter.drawRoundedRect(pill_rect, 8, 8)
-
-        # knob
         knob_x = pill_rect.left() + (pill_rect.width() - 14 - 2 if self.switch.isChecked() else 2)
         knob_rect = QRectF(knob_x, pill_rect.top() + 2, 14, 12)
         painter.setBrush(QBrush(Qt.GlobalColor.white))
         painter.drawRoundedRect(knob_rect, 6, 6)
-
         super().paintEvent(event)

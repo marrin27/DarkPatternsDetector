@@ -1,4 +1,4 @@
-# inference/vigilance_thread.py — HILO LIVE OPTIMIZADO (sin descartar OCR en recortes pequeños)
+# inference/vigilance_thread.py — HILO LIVE OPTIMIZADO (fix MSS cross-thread + comentarios)
 from __future__ import annotations
 import os, json, time, threading
 from typing import List, Tuple, Dict, Any
@@ -7,7 +7,8 @@ os.environ.setdefault("TRANSFORMERS_NO_TF", "1")
 os.environ.setdefault("TRANSFORMERS_NO_FLAX", "1")
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
-import mss, cv2, numpy as np, pytesseract, torch
+import cv2, numpy as np, pytesseract, torch
+import mss
 from PIL import Image
 from PyQt6.QtCore import QThread, pyqtSignal, pyqtSlot
 
@@ -84,27 +85,41 @@ class VigilanceThread(QThread):
         self._stop = False
         self._run_flag = False
         self._wake = threading.Event()
-        self._sct = mss.mss()
+
+        # ⚠️ FIX: NO crear mss() aquí (este __init__ se ejecuta en el hilo que crea el QThread),
+        # pero 'grab' se usará en el hilo interno de QThread.run().
+        # MSS en Windows usa thread-local y falla si el contexto se crea en un hilo y se usa en otro.
+        self._sct = None  # se creará dentro de run() y se cerrará al final
+
         self.use_trocr: bool = USE_TROCR_DEFAULT
         self._ocr_model = None; self._tok = None; self._pparams = None
         self._init_trocr()
         self._DET_SCORE_THRESH = 0.50
         self._use_amp = torch.cuda.is_available() and (str(DEVICE).startswith("cuda"))
 
-    @pyqtSlot()   
-    def pause(self): self._run_flag = False; self._wake.clear()
-    
-    @pyqtSlot()   
-    def resume(self): self._run_flag = True; self._wake.set()
-    
+    @pyqtSlot()
+    def pause(self):
+        self._run_flag = False
+        self._wake.clear()
+
+    @pyqtSlot()
+    def resume(self):
+        self._run_flag = True
+        self._wake.set()
+
     @pyqtSlot(int)
-    def update_interval(self, ms: int): self._interval_ms = max(50, min(2000, int(ms)))
-    
-    @pyqtSlot()   
-    def request_stop(self): self._stop=True; self._run_flag=False; self._wake.set()
+    def update_interval(self, ms: int):
+        self._interval_ms = max(50, min(2000, int(ms)))
+
+    @pyqtSlot()
+    def request_stop(self):
+        self._stop = True
+        self._run_flag = False
+        self._wake.set()
 
     def _init_trocr(self):
-        if not self.use_trocr: return
+        if not self.use_trocr:
+            return
         try:
             from transformers import VisionEncoderDecoderModel, AutoTokenizer
             self._ocr_model = VisionEncoderDecoderModel.from_pretrained(TROCR_DIR, local_files_only=True).to(DEVICE)
@@ -120,106 +135,162 @@ class VigilanceThread(QThread):
             self.use_trocr = False
 
     def run(self):
-        try: torch.set_grad_enabled(False)
-        except Exception: pass
+        """Bucle principal del hilo LIVE."""
+        try:
+            torch.set_grad_enabled(False)
+        except Exception:
+            pass
+
+        # ✅ FIX PRINCIPAL: crear MSS **en este hilo** y cerrarlo aquí.
+        # De este modo, todo el ciclo grab/close vive en el mismo hilo ⇒ no falla el thread-local.
+        try:
+            self._sct = mss.mss()
+        except Exception as e:
+            self.error.emit(f"Error iniciando captura MSS: {e}")
+            return
+
         try:
             while not self._stop:
                 if not self._run_flag:
-                    self._wake.wait(timeout=0.1); continue
+                    self._wake.wait(timeout=0.1)
+                    continue
+
                 start = time.perf_counter()
-                try: self._run_once()
-                except Exception as e: self.error.emit(str(e))
-                elapsed = (time.perf_counter()-start)*1000.0
+                try:
+                    self._run_once()
+                except Exception as e:
+                    # Propaga errores de una iteración sin tumbar el hilo
+                    self.error.emit(str(e))
+
+                elapsed = (time.perf_counter() - start) * 1000.0
                 sleep_ms = max(0.0, self._interval_ms - elapsed)
-                if sleep_ms>0: time.sleep(sleep_ms/1000.0)
+                if sleep_ms > 0:
+                    time.sleep(sleep_ms / 1000.0)
         finally:
-            try: self._sct.close()
-            except Exception: pass
+            # Cerrar MSS en el MISMO hilo donde se creó
+            try:
+                if self._sct is not None:
+                    self._sct.close()
+            except Exception:
+                pass
+            self._sct = None
 
     def _run_once(self):
-        t0=time.perf_counter()
+        t0 = time.perf_counter()
         pil_img, frame_rgb = self._grab_screen_fast()
         detections = self._run_detector(pil_img)
-        boxes,crops = self._extract_valid_crops_fast(frame_rgb, detections)
-        texts = self._ocr_rois([frame_rgb[y1:y2,x1:x2][:,:,::-1] for (x1,y1,x2,y2) in boxes])
-        pred_labels,scores = self._classify_regions(crops,texts) if crops else ([],[])
-        results=self._build_results(boxes,pred_labels,scores,texts)
-        payload={'result':["no_regions"] if not results else (pil_img,results),
-                 'elapsed':(time.perf_counter()-t0)*1000.0}
+        boxes, crops = self._extract_valid_crops_fast(frame_rgb, detections)
+        texts = self._ocr_rois([frame_rgb[y1:y2, x1:x2][:, :, :- -1] for (x1, y1, x2, y2) in boxes])  # BGR→RGB más abajo corregimos
+        # 🔧 pequeña corrección: arriba era una “inversión” con truco; mejor explícito:
+        texts = self._ocr_rois([cv2.cvtColor(frame_rgb[y1:y2, x1:x2], cv2.COLOR_BGR2RGB) for (x1, y1, x2, y2) in boxes])
+
+        pred_labels, scores = self._classify_regions(crops, texts) if crops else ([], [])
+        results = self._build_results(boxes, pred_labels, scores, texts)
+        payload = {
+            'result': ["no_regions"] if not results else (pil_img, results),
+            'elapsed': (time.perf_counter() - t0) * 1000.0
+        }
         self.result_ready.emit(payload)
 
-    def _grab_screen_fast(self)->Tuple[Image.Image,np.ndarray]:
-        raw=self._sct.grab(self._sct.monitors[1]); bgra=np.asarray(raw,dtype=np.uint8)
-        rgb=bgra[...,:3][:,:,::-1]; return Image.fromarray(rgb,"RGB"),rgb
+    def _grab_screen_fast(self) -> Tuple[Image.Image, np.ndarray]:
+        """
+        Captura la pantalla usando self._sct (instanciado en este hilo).
+        Devuelve:
+            - PIL en RGB (para informe/UI)
+            - numpy rgb (H,W,3) en RGB o BGR según necesites
+        """
+        if self._sct is None:
+            # Seguridad extra por si alguien llama antes de run()
+            self._sct = mss.mss()
+        raw = self._sct.grab(self._sct.monitors[1])  # BGRA
+        bgra = np.asarray(raw, dtype=np.uint8)
+        rgb = bgra[..., :3][:, :, ::-1]             # BGRA→RGB
+        return Image.fromarray(rgb, "RGB"), rgb
 
     @torch.inference_mode()
-    def _run_detector(self,pil_img:Image.Image):
-        x=torch.from_numpy(np.asarray(pil_img)).permute(2,0,1).float()/255.0
-        x=x.to(DEVICE,non_blocking=True)
-        with torch.autocast("cuda",enabled=self._use_amp):
-            out=self._model.detector([x])[0]
+    def _run_detector(self, pil_img: Image.Image):
+        x = torch.from_numpy(np.asarray(pil_img)).permute(2, 0, 1).float() / 255.0
+        x = x.to(DEVICE, non_blocking=True)
+        with torch.autocast("cuda", enabled=self._use_amp):
+            out = self._model.detector([x])[0]
         return out
 
-    def _extract_valid_crops_fast(self,frame_rgb:np.ndarray,detections):
-        boxes_out,crops=[],[]
-        if detections is None or detections.get('boxes') is None: return boxes_out,crops
-        boxes=detections['boxes'].detach().cpu().tolist()
-        scores=detections.get('scores').detach().cpu().tolist() if detections.get('scores') is not None else [1.0]*len(boxes)
-        H,W=frame_rgb.shape[:2]
-        for (x1,y1,x2,y2),s in zip(boxes,scores):
-            if s<self._DET_SCORE_THRESH: continue
-            x1,y1,x2,y2=map(int,[x1,y1,x2,y2])
-            if x1>=x2 or y1>=y2: continue
-            x1=max(0,min(x1,W-1));x2=max(0,min(x2,W-1))
-            y1=max(0,min(y1,H-1));y2=max(0,min(y2,H-1))
-            crop_rgb=frame_rgb[y1:y2,x1:x2]
-            crops.append(_to_tensor_224_from_rgb(crop_rgb)); boxes_out.append((x1,y1,x2,y2))
-        return boxes_out,crops
+    def _extract_valid_crops_fast(self, frame_rgb: np.ndarray, detections):
+        boxes_out, crops = [], []
+        if detections is None or detections.get('boxes') is None:
+            return boxes_out, crops
+        boxes = detections['boxes'].detach().cpu().tolist()
+        scores = detections.get('scores').detach().cpu().tolist() if detections.get('scores') is not None else [1.0] * len(boxes)
+        H, W = frame_rgb.shape[:2]
+        for (x1, y1, x2, y2), s in zip(boxes, scores):
+            if s < self._DET_SCORE_THRESH:
+                continue
+            x1, y1, x2, y2 = map(int, [x1, y1, x2, y2])
+            if x1 >= x2 or y1 >= y2:
+                continue
+            x1 = max(0, min(x1, W - 1)); x2 = max(0, min(x2, W - 1))
+            y1 = max(0, min(y1, H - 1)); y2 = max(0, min(y2, H - 1))
+            crop_rgb = frame_rgb[y1:y2, x1:x2]      # ya es RGB (salida de _grab_screen_fast)
+            crops.append(_to_tensor_224_from_rgb(crop_rgb))
+            boxes_out.append((x1, y1, x2, y2))
+        return boxes_out, crops
 
-    def _ocr_rois(self,rois_bgr:List[np.ndarray])->List[str]:
-        if not rois_bgr: return []
+    def _ocr_rois(self, rois_rgb: List[np.ndarray]) -> List[str]:
+        """Recibe ROIs en RGB."""
+        if not rois_rgb:
+            return []
         if self.use_trocr and self._ocr_model and self._tok and self._pparams:
-            texts=[""]*len(rois_bgr); batch_pils=[];idxs=[]
-            for i,roi in enumerate(rois_bgr):
-                pil=Image.fromarray(cv2.cvtColor(roi,cv2.COLOR_BGR2RGB))
-                batch_pils.append(pil);idxs.append(i)
-                if len(batch_pils)==OCR_BATCH_SIZE:
-                    pv=_preprocess_pils(batch_pils,self._pparams).to(DEVICE,non_blocking=True)
-                    with torch.autocast("cuda",enabled=self._use_amp):
-                        gen=self._ocr_model.generate(pixel_values=pv,max_new_tokens=OCR_MAX_NEW_TOKENS,num_beams=OCR_NUM_BEAMS,early_stopping=True)
-                    preds=self._tok.batch_decode(gen,skip_special_tokens=True)
-                    for j,txt in zip(idxs,preds): texts[j]=txt.strip()
-                    batch_pils.clear();idxs.clear()
+            texts = [""] * len(rois_rgb); batch_pils = []; idxs = []
+            for i, roi in enumerate(rois_rgb):
+                pil = Image.fromarray(roi)  # ya en RGB
+                batch_pils.append(pil); idxs.append(i)
+                if len(batch_pils) == OCR_BATCH_SIZE:
+                    pv = _preprocess_pils(batch_pils, self._pparams).to(DEVICE, non_blocking=True)
+                    with torch.autocast("cuda", enabled=self._use_amp):
+                        gen = self._ocr_model.generate(pixel_values=pv, max_new_tokens=OCR_MAX_NEW_TOKENS,
+                                                       num_beams=OCR_NUM_BEAMS, early_stopping=True)
+                    preds = self._tok.batch_decode(gen, skip_special_tokens=True)
+                    for j, txt in zip(idxs, preds):
+                        texts[j] = txt.strip()
+                    batch_pils.clear(); idxs.clear()
             if batch_pils:
-                pv=_preprocess_pils(batch_pils,self._pparams).to(DEVICE,non_blocking=True)
-                with torch.autocast("cuda",enabled=self._use_amp):
-                    gen=self._ocr_model.generate(pixel_values=pv,max_new_tokens=OCR_MAX_NEW_TOKENS,num_beams=OCR_NUM_BEAMS,early_stopping=True)
-                preds=self._tok.batch_decode(gen,skip_special_tokens=True)
-                for j,txt in zip(idxs,preds): texts[j]=txt.strip()
+                pv = _preprocess_pils(batch_pils, self._pparams).to(DEVICE, non_blocking=True)
+                with torch.autocast("cuda", enabled=self._use_amp):
+                    gen = self._ocr_model.generate(pixel_values=pv, max_new_tokens=OCR_MAX_NEW_TOKENS,
+                                                   num_beams=OCR_NUM_BEAMS, early_stopping=True)
+                preds = self._tok.batch_decode(gen, skip_special_tokens=True)
+                for j, txt in zip(idxs, preds):
+                    texts[j] = txt.strip()
             return texts
         else:
-            texts=[]
-            for roi in rois_bgr:
+            texts = []
+            for roi in rois_rgb:
                 try:
-                    gray=cv2.cvtColor(roi,cv2.COLOR_BGR2GRAY)
-                    data=pytesseract.image_to_data(gray,output_type=pytesseract.Output.DICT,config='--oem 3 --psm 6',timeout=TESSERACT_TIMEOUT_PER_ROI)
-                    txt=" ".join([t for t in data.get('text',[]) if t.strip()])
-                except Exception: txt=""
+                    gray = cv2.cvtColor(roi, cv2.COLOR_RGB2GRAY)
+                    data = pytesseract.image_to_data(
+                        gray,
+                        output_type=pytesseract.Output.DICT,
+                        config='--oem 3 --psm 6',
+                        timeout=TESSERACT_TIMEOUT_PER_ROI
+                    )
+                    txt = " ".join([t for t in data.get('text', []) if t.strip()])
+                except Exception:
+                    txt = ""
                 texts.append(txt)
             return texts
 
-    def _classify_regions(self,crops:List[torch.Tensor],texts:List[str]):
-        x=torch.stack(crops,dim=0).to(DEVICE,non_blocking=True)
-        with torch.autocast("cuda",enabled=self._use_amp):
-            outputs=self._model.mm_infer(x,texts,device=DEVICE)
-            probs=torch.softmax(outputs,dim=1)
-            scores,preds=torch.max(probs,dim=1)
-        return preds,scores
+    def _classify_regions(self, crops: List[torch.Tensor], texts: List[str]):
+        x = torch.stack(crops, dim=0).to(DEVICE, non_blocking=True)
+        with torch.autocast("cuda", enabled=self._use_amp):
+            outputs = self._model.mm_infer(x, texts, device=DEVICE)
+            probs = torch.softmax(outputs, dim=1)
+            scores, preds = torch.max(probs, dim=1)
+        return preds, scores
 
-    def _build_results(self,boxes,preds,scores,texts):
-        out=[]
-        for (x1,y1,x2,y2),lab,sc,txt in zip(boxes,preds,scores,texts):
-            s=float(sc.item()); l=int(lab.item())
-            if s>=CONFIDENCE_THRESHOLD and 0<=l<len(LABELS):
-                out.append(((x1,y1,x2,y2),LABELS[l],s,txt))
+    def _build_results(self, boxes, preds, scores, texts):
+        out = []
+        for (x1, y1, x2, y2), lab, sc, txt in zip(boxes, preds, scores, texts):
+            s = float(sc.item()); l = int(lab.item())
+            if s >= CONFIDENCE_THRESHOLD and 0 <= l < len(LABELS):
+                out.append(((x1, y1, x2, y2), LABELS[l], s, txt))
         return out

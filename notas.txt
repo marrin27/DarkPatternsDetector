@@ -1,13 +1,6 @@
+Ok, el apartado 3.7 no me gusta como esta planteado el enfoque. Por lo que quiero que lo reescribas desde 0 sin tener en cuenta la info actual para que en ese apartado sea de identificar soluciones posibles y analizarlas SIEMPRE DESDE UNA PESPECTIVA MULTIMODAL y NO DESDE EL PUNTO DE VISTA DE MI SOLUCIÓN : No debe reflejar mis decisiones, sino de posibles soluciones o enfoques que se le pueden dar a este problema, incluido el que he tomado yo, pero sin decir lo tipico de "que se ha considerado en primer lugar esta opcion", "la primera alternativa que fue pensada fue"
 
-Ok vamos a mejorar la velocidad del modo auditoria.
-
--Nada más se hace una captura, el hilo de auditoria EMPIEZA YA a hacer la inferencia sobre la captura, y no justo al darle al informe, como esta actualmente. 
-
--Se podría hacer uso de un threadPool para ello para mejorar todavia más la inferencia.
-
--El hilo principal es asíncrono respecto al hilo/s de auditoria. Podrás hacer las capturas cuando quieras, y el/los hilo/s ira/n procesando en orden las capturas que lleve hasta el momento (como si estuvieran en cola). 
-
--El informe no se podrá generar hasta que se hayan procesado todas las capturas que se hayan hecho hasta ese momento.
+En formato overleaf y por favor, siguiendo las pautas que ponen en los pdf de estructura y recomendaciones
 
 
 !python train.py \

@@ -27,7 +27,7 @@ DEVICE: torch.device = torch.device("cuda" if torch.cuda.is_available() else "cp
 # DETECCIÓN Y CLASIFICACIÓN
 # ============================================================
 # Umbral mínimo de confianza para aceptar una detección
-CONFIDENCE_THRESHOLD: float = 0.10
+CONFIDENCE_THRESHOLD: float = 0.80
 
 # Etiquetas de clases de dark patterns
 LABELS = {
@@ -65,17 +65,18 @@ class DetectionStatus(Enum):
     THINKING          = "🧠 Pensando..."
     PAUSED            = "🛑 Pausado"
     NO_REGIONS        = "🚫 No se encontraron regiones"
-    DETECTED          = "✅ Detección realizada"
+    DETECTED          = "✅ Regiones encontradas"
     REPORT_GENERATING = "📄 Generando informe..."
     REPORT_READY      = "✅ Informe generado"
-    REPORT_CANCELLED  = "❌ Generación cancelada"
+    REPORT_CANCELLED  = "❌ Generación cancelada"   
+    REPORT_ERROR      = "❌ Error en informe"
     AUDIT_CAPTURED    = "✅ Captura realizada"
     AUDIT_WAITING     = "⏳ Esperando captura"
-    AUDIT_CAPTURING   = "📸 Generando captura"
     LIMIT_REACHED     = "🚫 Límite alcanzado."
     CLOSING           = "🔚 Cerrando..."
-    AUDIT_ANALYSING   = "🔍 Analizando captura"
+    AUDIT_PENDING     = "🕒 Procesando..."
     AUDIT_ERROR       = "❌ Error en captura"
+    DETECTION_ERROR  = "❌ Error en detección"
 
 class DetectionMode(Enum):
     LIVE  = "Modo Vigilancia en Vivo"     # detección continua
@@ -86,7 +87,7 @@ class DetectionMode(Enum):
 # ============================================================
 
 # Número máximo de detecciones por ejecución
-MAX_DETECTIONS: int=100
+MAX_DETECTIONS: int = 100
 
 # Escalado previo a la detección
 DOWNSCALE_FOR_DETECT: float = 0.9  # escala para detección (0.1 - 1.0]
@@ -125,7 +126,7 @@ BORDER_WIDTH       = 4
 
 # Botones y menú
 BUTTON_ICON_SIZE   = 24
-MENU_WIDTH         = 485
+MENU_WIDTH         = 515
 MENU_HEIGHT        = 32
 
 # Tooltips
