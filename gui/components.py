@@ -37,9 +37,14 @@ class DetectionBox(QGraphicsRectItem):
         self.setFlag(QGraphicsRectItem.GraphicsItemFlag.ItemIsSelectable, False)
 
         self.default_pen = QPen(BORDER_COLOR, 3)
-        self.hover_pen   = QPen(HOVER_COLOR, 3)
+        self.default_pen.setCosmetic(True)   # grosor estable independ. del zoom
+
+        self.hover_pen   = QPen(HOVER_COLOR, 6)  # ↑ más grueso en hover
+        self.hover_pen.setCosmetic(True)
+
         self.setBrush(QBrush(BOX_BG_COLOR))
         self.setPen(self.default_pen)
+
 
         self.label       = label
         self.confidence  = confidence
@@ -51,10 +56,16 @@ class DetectionBox(QGraphicsRectItem):
         DetectionBox.all_boxes.append(self)
 
     def area(self):
+        """Área del rectángulo en coordenadas de escena."""
         r = self.rect()
         return r.width() * r.height()
 
     def set_hover(self, active: bool):
+        """Activa/desactiva estado hover y gestiona tooltip asociado.
+
+        Args:
+            active: ``True`` para activar el hover (resaltar y mostrar tooltip).
+        """
         if active and not self._hover:
             self.setPen(self.hover_pen)
             self._hover = True
@@ -67,11 +78,13 @@ class DetectionBox(QGraphicsRectItem):
                 self.view.hide_detection_tooltip()
 
     def hoverEnterEvent(self, event):
+        """Evento de entrada del cursor: activa el estado hover."""
         if self.view:
             self.set_hover(True)
         event.ignore()
 
     def hoverLeaveEvent(self, event):
+        """Evento de salida del cursor: desactiva el estado hover."""
         if self.view:
             self.set_hover(False)
         event.ignore()
@@ -97,18 +110,21 @@ class DraggableMenu(QWidget):
             self.setStyleSheet("background: transparent;")
 
     def _apply_styles(self, color: QColor):
+        """Aplica color de fondo y bordes al contenedor del menú."""
         self.setStyleSheet(f"""
             background: {color.name(QColor.HexArgb)};
             border-radius: 24px;
         """)
 
     def mousePressEvent(self, event):
+        """Inicia arrastre cuando el usuario pulsa con el botón izquierdo."""
         if event.button() == Qt.MouseButton.LeftButton:
             self.dragging = True
             self.last_pos = event.globalPosition().toPoint()
             self.setCursor(Qt.CursorShape.ClosedHandCursor)
 
     def mouseMoveEvent(self, event):
+        """Arrastra el menú horizontalmente limitado al ancho de la pantalla."""
         if self.dragging:
             current  = event.globalPosition().toPoint()
             dx       = current.x() - self.last_pos.x()
@@ -129,10 +145,12 @@ class DraggableMenu(QWidget):
             self.last_pos = current
 
     def mouseReleaseEvent(self, event):
+        """Finaliza el arrastre y restaura el cursor."""
         self.dragging = False
         self.setCursor(Qt.CursorShape.ArrowCursor)
 
     def enterEvent(self, event):
+        """Realza el menú al pasar el ratón por encima."""
         if self.show_bg:
             self._apply_styles(PRIMARY_COLOR_H)
         if hasattr(self.view, "menu_polygon"):
@@ -140,6 +158,7 @@ class DraggableMenu(QWidget):
         super().enterEvent(event)
 
     def leaveEvent(self, event):
+        """Restaura el estilo base al salir el ratón."""
         if self.show_bg:
             self._apply_styles(PRIMARY_COLOR)
         if hasattr(self.view, "menu_polygon"):
@@ -193,6 +212,10 @@ class CustomTooltip(QLabel):
         return QRect(x1, y1, x2 - x1 + 1, y2 - y1 + 1)
 
     def _available_screen_rect(self, anchor: QRect) -> QRect:
+        """Rectángulo utilizable de pantalla cercano al ancla.
+
+        Intenta escoger la pantalla bajo el ancla; si no, usa la primaria.
+        """
         center = anchor.center()
         scr = QGuiApplication.screenAt(center)
         if scr is None:
@@ -208,6 +231,7 @@ class CustomTooltip(QLabel):
         )
 
     def _candidate_positions(self, anchor: QRect, avail: QRect) -> list[QRect]:
+        """Genera posiciones preferidas: arriba, abajo, derecha e izquierda."""
         w, h = self.width(), self.height()
         cx = anchor.left() + (anchor.width() - w) // 2
         above = QRect(cx, anchor.top() - h - self.GAP, w, h)
@@ -217,6 +241,7 @@ class CustomTooltip(QLabel):
         return [above, below, right, left]
 
     def _best_fit_rect(self, candidates: list[QRect], avail: QRect) -> QRect:
+        """Elige la posición que mejor encaja dentro del rectángulo disponible."""
         full_fits = [c for c in candidates if avail.contains(c)]
         if full_fits:
             return full_fits[0]
@@ -234,6 +259,7 @@ class CustomTooltip(QLabel):
 
     # --------- API pública ----------
     def show_tooltip(self, html: str, prefer_rect: QRect):
+        """Muestra el tooltip con HTML en la mejor posición relativa al ancla."""
         self.setText(html)
         self.adjustSize()
         avail = self._available_screen_rect(prefer_rect)
@@ -243,6 +269,7 @@ class CustomTooltip(QLabel):
         self.show()
 
     def hide_tooltip(self):
+        """Oculta el tooltip si está visible."""
         self.hide()
 
 # ----------------------------------------------------------------------
@@ -280,6 +307,7 @@ class ModeToggle(QWidget):
         self.setFixedSize(140, 28)
 
     def set_mode(self, audit: bool):
+        """Actualiza el estado visual del toggle sin emitir señal."""
         self.switch.blockSignals(True)
         self.switch.setChecked(audit)
         self.mode_label.setText("AUDIT" if audit else "LIVE")
@@ -287,15 +315,18 @@ class ModeToggle(QWidget):
         self.update()
 
     def _emit_toggled(self, state: int):
+        """Propaga el cambio de modo hacia fuera (True=AUDIT, False=LIVE)."""
         self.mode_label.setText("AUDIT" if state else "LIVE")
         self.toggled.emit(bool(state))
 
     def mousePressEvent(self, event):
+        """Permite alternar el estado haciendo clic en cualquier parte del widget."""
         self.switch.setChecked(not self.switch.isChecked())
         self.update()
         super().mousePressEvent(event)
 
     def keyPressEvent(self, event):
+        """Soporta atajos de teclado (Espacio/Enter) para alternar el modo."""
         if event.key() in (Qt.Key.Key_Space, Qt.Key.Key_Return, Qt.Key.Key_Enter):
             self.switch.setChecked(not self.switch.isChecked())
             self.update()
@@ -303,6 +334,7 @@ class ModeToggle(QWidget):
             super().keyPressEvent(event)
 
     def paintEvent(self, event):
+        """Dibuja el conmutador tipo pastilla con su "knob" animado."""
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         from PyQt6.QtCore import QRectF

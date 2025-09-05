@@ -33,6 +33,7 @@ dist/
 build/
 tmp/
 temp/
+tesseract/
 
 # =======================
 # Archivos del sistema

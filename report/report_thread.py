@@ -1,3 +1,9 @@
+"""Hilo dedicado a generar el informe PDF sin bloquear la interfaz.
+
+Toma una lista de ``(imagen, detecciones)`` y delega en ``pdf_report`` la
+maquetación del informe. Expone señales para notificar éxito o error y permite
+solicitar una detención cooperativa.
+"""
 # report_worker.py
 from PyQt6 import QtCore
 from PIL import Image
@@ -8,10 +14,12 @@ def _ensure_rgb(pil_img):
 
 
 class ReportThread(QtCore.QThread):
+    """Genera el informe PDF en un hilo separado del hilo de la UI."""
     finished = QtCore.pyqtSignal(str)   # path del PDF
     error    = QtCore.pyqtSignal(str)
 
     def __init__(self, informe_data, filepath, mode, parent=None):
+        """Prepara datos, ruta de salida y modo para la generación del informe."""
         super().__init__(parent)
         self.setObjectName("ReportThread")
         # Normaliza cada (imagen, detecciones): imagen en RGB y copias superficiales
@@ -25,10 +33,12 @@ class ReportThread(QtCore.QThread):
 
     @QtCore.pyqtSlot()
     def request_stop(self):
+        """Solicita cancelar el trabajo (si el generador lo respeta)."""
         # No “mata” el hilo, pero permite que tu generación cheque este flag
         self._stop = True
 
     def run(self):
+        """Ejecuta la generación del PDF y emite señales al finalizar."""
         try:
             # Permite terminate() si hiciera falta en apagado forzado
             QtCore.QThread.currentThread().setTerminationEnabled(True)

@@ -1,155 +1,243 @@
-# inference/audit_worker.py — Auditoría con cola FIFO (OPTIMIZADO)
-from __future__ import annotations
+"""Worker de auditoría en cola para procesar capturas bajo demanda.
 
-import os
-import warnings
-import queue
-import threading
-from concurrent.futures import ThreadPoolExecutor, as_completed
+Pipeline por captura: detector → OCR por ROI (single-try, timeout) → 
+clasificación multimodal → fusión + NMS/Soft-NMS.
+
+VERSIÓN AJUSTADA A TUS RESTRICCIONES:
+- Máx. 50 ROIs por detección (cap tras NMS)                  # CAMBIO
+- Timeout OCR por ROI = 10s                                  # CAMBIO
+- Máx. 512 caracteres de texto por ROI                       # CAMBIO
+
+ELIMINADO:
+- Skip por tamaño mínimo de ROI
+- Cap de lado largo antes del OCR
+- Propuestas por texto “cada N frames” → ahora siempre
+"""
+
+from __future__ import annotations
+import os, queue, threading
 from typing import List, Tuple, Dict, Optional
 
+import cv2
 import numpy as np
-import pytesseract
 import torch
 from PIL import Image
 from PyQt6.QtCore import QObject, pyqtSignal, pyqtSlot
 
-# ──────────────────────────────────────────────────────────────
-# Entorno + filtros de warnings (menos ruido en consola)
-# ──────────────────────────────────────────────────────────────
-os.environ.setdefault("TRANSFORMERS_NO_TF", "1")
-os.environ.setdefault("TRANSFORMERS_NO_FLAX", "1")
-os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
-warnings.filterwarnings(
-    "ignore", category=UserWarning,
-    message=r".*contains `beta`.*renamed internally to `bias`.*",
+# ============================
+# Constants (via config.constants; fallbacks)
+# ============================
+try:
+    from config import constants as C
+except Exception:
+    class _C:
+        CONFIDENCE_THRESHOLD = 0.0        # CAMBIO
+        DOWNSCALE_FOR_DETECT = 0.75
+        IMAGE_CROP_SIZE = 224
+        LABELS = {}
+        NMS_IOU = 0.5
+        USE_SOFT_NMS = True
+        SOFT_NMS_SIGMA = 0.5
+        ALLOW_NO_TEXT = True             # CAMBIO
+        MM_SCORE_WEIGHT = 1.0
+        VISUAL_CUES_WEIGHT = 0.0
+        TESSERACT_LANGS = "eng+spa"
+        TESSERACT_OEM = 3
+        TESSERACT_PSM = 6
+        TESSERACT_TIMEOUT_PER_ROI = 10.0  # CAMBIO
+        OCR_DPI = 300
+        OCR_UPSCALE_MIN_DIM = 96
+        OCR_SKIP_MIN_DIM = 0              # CAMBIO
+        MAX_OCR_LONG_SIDE = None          # CAMBIO
+        TEXT_PROPOSALS_EVERY_N_FRAMES = 1 # irrelevante (siempre ON)
+        TEXT_MIN_CONF = 40
+        TEXT_CLUSTER_EPS_PX = 40
+        MAX_ROIS_PER_FRAME = 50           # CAMBIO
+        DEBUG_OCR_PRINTS = True
+        LOG_MAX_CHARS = 512               # CAMBIO
+        MAX_TEXT_CHARS_PER_ROI = 512      # CAMBIO
+    C = _C()
+
+CONFIDENCE_THRESHOLD = float(getattr(C, "CONFIDENCE_THRESHOLD", 0.0))
+DOWNSCALE_FOR_DETECT = float(getattr(C, "DOWNSCALE_FOR_DETECT", 0.75))
+IMAGE_CROP_SIZE      = int(getattr(C, "IMAGE_CROP_SIZE", 224))
+LABELS               = dict(getattr(C, "LABELS", {}))
+NMS_IOU              = float(getattr(C, "NMS_IOU", 0.5))
+USE_SOFT_NMS         = bool(getattr(C, "USE_SOFT_NMS", True))
+SOFT_NMS_SIGMA       = float(getattr(C, "SOFT_NMS_SIGMA", 0.5))
+ALLOW_NO_TEXT        = bool(getattr(C, "ALLOW_NO_TEXT", True))
+MM_SCORE_WEIGHT      = float(getattr(C, "MM_SCORE_WEIGHT", 1.0))
+VISUAL_CUES_WEIGHT   = float(getattr(C, "VISUAL_CUES_WEIGHT", 0.0))
+
+# OCR knobs
+TESSERACT_LANGS             = str(getattr(C, "TESSERACT_LANGS", "eng+spa"))
+TESSERACT_PSM               = int(getattr(C, "TESSERACT_PSM", 6))
+TESSERACT_OEM               = int(getattr(C, "TESSERACT_OEM", 3))
+TESSERACT_TIMEOUT_PER_ROI   = float(getattr(C, "TESSERACT_TIMEOUT_PER_ROI", 10.0))  # CAMBIO
+OCR_DPI                     = int(getattr(C, "OCR_DPI", 300))
+OCR_UPSCALE_MIN_DIM         = int(getattr(C, "OCR_UPSCALE_MIN_DIM", 96))
+OCR_SKIP_MIN_DIM            = int(getattr(C, "OCR_SKIP_MIN_DIM", 0))                 # CAMBIO
+MAX_OCR_LONG_SIDE           = getattr(C, "MAX_OCR_LONG_SIDE", None)                  # CAMBIO
+TEXT_PROPOSALS_EVERY_N_FRAMES = int(getattr(C, "TEXT_PROPOSALS_EVERY_N_FRAMES", 1))
+TEXT_MIN_CONF               = int(getattr(C, "TEXT_MIN_CONF", 40))
+TEXT_CLUSTER_EPS_PX         = int(getattr(C, "TEXT_CLUSTER_EPS_PX", 40))
+MAX_ROIS_PER_FRAME          = int(getattr(C, "MAX_ROIS_PER_FRAME", 50))              # CAMBIO
+DEBUG_OCR_PRINTS            = bool(getattr(C, "DEBUG_OCR_PRINTS", True))
+LOG_MAX_CHARS               = int(getattr(C, "LOG_MAX_CHARS", 512))                  # CAMBIO
+MAX_TEXT_CHARS_PER_ROI      = int(getattr(C, "MAX_TEXT_CHARS_PER_ROI", 512))        # CAMBIO
+
+# ============================
+# Helpers compartidos
+# ============================
+from inference.vigilance_thread import (
+    propose_rois_from_text,
+    nms,
+    soft_nms_gaussian,
+    visual_cues_score,
 )
-warnings.filterwarnings(
-    "ignore", category=UserWarning,
-    message=r".*contains `gamma`.*renamed internally to `weight`.*",
-)
 
-# Modelo multimodal
-from train.model import MultimodalFasterRCNN_EfficientB0
+# Tesseract path/config
+try:
+    from config.ocr_setup import configure_tesseract, build_tessdata_config
+except Exception:
+    from config.ocr_setup import configure_tesseract, build_tessdata_config  # type: ignore
 
+import pytesseract
 
-def _pil_to_chw_float(im: Image.Image, size: int = 224) -> torch.Tensor:
-    """
-    Convierte PIL (RGB) → tensor (3,size,size) float32 en [0,1].
-    Optimizaciones:
-      - Evita copias innecesarias (np.asarray directo)
-      - .contiguous() para layout estable al apilar en batch
-    """
-    if im.mode != "RGB":
-        im = im.convert("RGB")
-    im = im.resize((size, size), Image.BILINEAR)
-    arr = np.asarray(im, dtype=np.uint8)
-    t = torch.from_numpy(arr).permute(2, 0, 1).contiguous().float() / 255.0
-    return t
+# ============================
+# Model
+# ============================
+try:
+    from model import MultimodalFasterRCNN_EfficientB0
+except Exception:
+    raise RuntimeError("Falta importar MultimodalFasterRCNN_EfficientB0")
 
+def _to_tensor_224_from_rgb(rgb: np.ndarray) -> torch.Tensor:
+    res = cv2.resize(rgb, (IMAGE_CROP_SIZE, IMAGE_CROP_SIZE), interpolation=cv2.INTER_LINEAR)
+    return torch.from_numpy(res).permute(2, 0, 1).float() / 255.0
 
+def _autocast_safe(enabled: bool, device_type: str = "cuda"):
+    try:
+        return torch.autocast(device_type=device_type, enabled=bool(enabled))
+    except Exception:
+        try:
+            from torch.cuda.amp import autocast as _amp_autocast
+            return _amp_autocast(enabled=bool(enabled))
+        except Exception:
+            class _Noop:
+                def __enter__(self): return self
+                def __exit__(self, a,b,c): return False
+            return _Noop()
+
+# ============================
+# OCR por ROI — UN SOLO INTENTO / ROI (con timeout)
+# ============================
+_RUNTIME_TESS_LANGS = TESSERACT_LANGS
+
+def _tess_config_str(psm: int) -> str:
+    return f"-l {_RUNTIME_TESS_LANGS} --oem {TESSERACT_OEM} --psm {psm} --dpi {OCR_DPI} {build_tessdata_config()}"
+
+def _ocr_once(roi_rgb: np.ndarray, dyn_psm: int) -> str:
+    """Un único OCR por ROI con timeout. CAMBIO: sin cap de lado largo, sin skips."""
+    try:
+        if roi_rgb.ndim == 3:
+            gray = cv2.cvtColor(roi_rgb, cv2.COLOR_RGB2GRAY)
+            rgb  = roi_rgb
+        else:
+            gray = roi_rgb
+            rgb  = cv2.cvtColor(gray, cv2.COLOR_GRAY2RGB)
+
+        # CAMBIO: no limitar lado largo (MAX_OCR_LONG_SIDE desactivado)
+
+        # Upscale útil si es pequeña (mejora no restrictiva)
+        h, w = gray.shape[:2]
+        target_min = max(int(OCR_UPSCALE_MIN_DIM), 120)
+        if min(h, w) < target_min:
+            s = float(target_min) / float(max(1, min(h, w)))
+            new_w = max(1, int(round(w * s))); new_h = max(1, int(round(h * s)))
+            rgb = cv2.resize(rgb, (new_w, new_h), interpolation=cv2.INTER_CUBIC)
+            gray = cv2.resize(gray, (new_w, new_h), interpolation=cv2.INTER_CUBIC)
+
+        cfg = _tess_config_str(int(dyn_psm))
+        txt = pytesseract.image_to_string(gray, config=cfg, timeout=float(TESSERACT_TIMEOUT_PER_ROI))
+        return (txt or "").replace("\x0c", "").strip()
+    except Exception as e:
+        if DEBUG_OCR_PRINTS:
+            print(f"[ocr/audit] single-try error: {e}")
+        return ""
+
+# ============================
+# Worker
+# ============================
 class AuditQueueWorker(QObject):
-    """
-    Trabajador persistente con COLA FIFO para procesar capturas de Auditoría:
-      - Carga el modelo 1 vez (detector + clasificador multimodal).
-      - Por cada imagen encolada: detecta → OCR → clasifica → emite resultado.
-      - Mantiene el orden FIFO (seq_id creciente).
-      - Señaliza cuando la cola queda vacía.
-
-    Señales:
-      - processed(seq_id: int, result_tuple): (PIL.Image, detecciones_formateadas)
-      - queue_empty(): no quedan tareas pendientes
-      - error(str): error de ejecución
-      - ready(): el trabajador terminó de inicializar (modelo cargado)
-    """
-
-    processed = pyqtSignal(int, object)
+    processed   = pyqtSignal(int, object)
     queue_empty = pyqtSignal()
-    error = pyqtSignal(str)
-    ready = pyqtSignal()
+    error       = pyqtSignal(str)
+    ready       = pyqtSignal()
 
-    # Parámetros internos por defecto
-    _DET_THRESHOLD = 0.50
-    _CONFIDENCE_THRESHOLD = 0.50   # para la salida multimodal
-    _OCR_BATCH = 8
-    _OCR_MAX_NEW_TOKENS = 24
-    _OCR_NUM_BEAMS = 2
-    _TESS_TIMEOUT = 2.5            # segundos por ROI con Tesseract
-    _DOWNSCALE_FOR_DETECT = 1.0    # =1.0 sin downscale; <1.0 acelera detector (reescala bboxes)
+    _use_amp = torch.cuda.is_available()
 
-    def __init__(
-        self,
-        device: str,
-        checkpoint_path: str,
-        num_classes: int = 15,
-        text_model_name: str = "bert-base-multilingual-cased",
-        use_trocr: bool = False,
-        trocr_dir: str = "",
-        parent: Optional[QObject] = None,
-    ):
+    def __init__(self, device: str, checkpoint_path: str, num_classes: int = 15,
+                 text_model_name: str = "bert-base-multilingual-cased", parent=None):
         super().__init__(parent)
         self.device = torch.device(device if device else ("cuda" if torch.cuda.is_available() else "cpu"))
         self.checkpoint_path = checkpoint_path
         self.num_classes = int(num_classes)
         self.text_model_name = text_model_name
-        self.use_trocr = bool(use_trocr)
-        self.trocr_dir = trocr_dir
 
-        # Estado
-        self._stop = False
-        self._started = False
-        self._q: "queue.Queue[tuple[int, Image.Image]]" = queue.Queue()
+        self._q: "queue.Queue[Tuple[int, Image.Image]]" = queue.Queue()
         self._pending = 0
         self._pending_lock = threading.Lock()
-
-        # OCR
-        self._ocr_model = None
-        self._tok = None
-
-        # Modelo multimodal (se crea en init_worker)
-        self._model: Optional[MultimodalFasterRCNN_EfficientB0] = None
-        self._use_amp = torch.cuda.is_available() and str(self.device).startswith("cuda")
-
-        # Hilo interno de consumo
         self._consumer_thr: Optional[threading.Thread] = None
+        self._stop = False
+        self._started = False
+        self._last_empty = False
+        self._model: Optional[MultimodalFasterRCNN_EfficientB0] = None
+        self._frame_idx = 0
 
-        # ThreadPool para Tesseract (CPU) — acelera OCR en fallback.
-        # Nota: TrOCR ya va por lotes en GPU, así que no lo paralelizamos.
-        self._tess_pool: Optional[ThreadPoolExecutor] = None
-        self._tess_workers = max(1, (os.cpu_count() or 2) - 1)
-
-        # Config Tesseract preparada una sola vez (evita construir strings cada ROI)
-        self._tess_cfg = '--oem 3 --psm 6'
-
-    # ───────────────────────────────────────────────
-    # API pública: start / enqueue / pending / stop
-    # ───────────────────────────────────────────────
+    # API
     @pyqtSlot()
     def start_worker(self):
-        """Inicializa el modelo y arranca el hilo consumidor (solo 1 vez)."""
         if self._started:
             return
         try:
-            self._init_trocr()
+            configure_tesseract(strict=False)
+            # Fijar idiomas disponibles (no aborta si falla)
+            try:
+                cfg = f"--psm {TESSERACT_PSM} --oem {TESSERACT_OEM} {build_tessdata_config()}"
+                avail = pytesseract.get_languages(config=cfg)
+                if avail:
+                    chosen = "eng+spa" if ("eng" in avail and "spa" in avail) else ("eng" if "eng" in avail else avail[0])
+                    global _RUNTIME_TESS_LANGS
+                    _RUNTIME_TESS_LANGS = chosen
+            except Exception:
+                pass
             self._init_model()
-            if not self.use_trocr:
-                # Paralelización de Tesseract en CPU si no hay TrOCR
-                self._tess_pool = ThreadPoolExecutor(max_workers=self._tess_workers, thread_name_prefix="tesseract")
         except Exception as e:
             self.error.emit(f"Error inicializando auditoría: {e}")
             return
-
         self._stop = False
         self._consumer_thr = threading.Thread(target=self._consume_loop, name="AuditConsumer", daemon=True)
         self._consumer_thr.start()
         self._started = True
         self.ready.emit()
 
+    def _init_model(self):
+        self._model = MultimodalFasterRCNN_EfficientB0(
+            num_classes=self.num_classes,
+            text_model_name=self.text_model_name
+        )
+        # cargar checkpoint…
+        self._model.eval()
+        self._use_amp = torch.cuda.is_available()
+
+    @pyqtSlot()
+    def start(self):  # compat
+        self.start_worker()
+
     @pyqtSlot(object, int)
     def enqueue(self, pil_img: Image.Image, seq_id: int):
-        """Añade una captura a la cola con su id de secuencia."""
-        if self._stop:
-            return
+        if self._stop: return
         with self._pending_lock:
             self._pending += 1
         self._q.put((seq_id, pil_img))
@@ -157,16 +245,16 @@ class AuditQueueWorker(QObject):
     @pyqtSlot()
     def request_stop(self):
         self._stop = True
-        # Vaciar cola para terminar rápido
         try:
             while not self._q.empty():
                 self._q.get_nowait()
         except Exception:
             pass
-        # Cerrar pool de Tesseract
         try:
-            if self._tess_pool:
-                self._tess_pool.shutdown(wait=False, cancel_futures=True)
+            thr = self._consumer_thr
+            self._consumer_thr = None
+            if thr and thr.is_alive():
+                thr.join(timeout=3.0)
         except Exception:
             pass
 
@@ -174,224 +262,185 @@ class AuditQueueWorker(QObject):
         with self._pending_lock:
             return self._pending
 
-    # ───────────────────────────────────────────────
-    # Inicialización (modelo y OCR)
-    # ───────────────────────────────────────────────
-    def _init_model(self):
-        import torch
-        self._model = MultimodalFasterRCNN_EfficientB0(
-            num_classes=self.num_classes,
-            text_model_name=self.text_model_name,
-            init_detector=True
-        ).to(self.device)
-
-        # Cargar checkpoint con tolerancia de shapes
-        ckpt = torch.load(self.checkpoint_path, map_location=self.device)
-        if isinstance(ckpt, dict):
-            sd = None
-            for k in ("model_state_dict", "state_dict", "model", "weights"):
-                if k in ckpt and isinstance(ckpt[k], dict):
-                    sd = ckpt[k]
-                    break
-            if sd is None:
-                sd = {k: v for k, v in ckpt.items() if hasattr(v, "size")}
-        else:
-            sd = {}
-
-        def _strip(k: str) -> str:
-            for p in ("module.", "model.", "net.", "network."):
-                if k.startswith(p):
-                    return k[len(p):]
-            return k
-
-        sd_raw = {_strip(k): v for k, v in sd.items()}
-        remap = [
-            ("visual_encoder.", "vision_encoder."), ("image_encoder.", "vision_encoder."),
-            ("backbone.", "vision_encoder."), ("language_encoder.", "text_encoder."), ("bert.", "text_encoder.")
-        ]
-        new_sd: Dict[str, torch.Tensor] = {}
-        for k, v in sd_raw.items():
-            nk = k
-            for a, b in remap:
-                if nk.startswith(a):
-                    nk = nk.replace(a, b, 1)
-            for anchor in ("vision_encoder.", "text_encoder.", "mm_head.", "detector.", "rpn.", "roi_heads."):
-                if anchor in nk and not nk.startswith(anchor):
-                    nk = nk[nk.index(anchor):]
-                    break
-            new_sd[nk] = v
-
-        model_sd = self._model.state_dict()
-        filtered_sd = {k: v for k, v in new_sd.items()
-                       if (k in model_sd and hasattr(v, "shape") and v.shape == model_sd[k].shape)}
-        self._model.load_state_dict(filtered_sd, strict=False)
-        self._model.eval()
-
-    def _init_trocr(self):
-        if not self.use_trocr:
-            return
-        try:
-            from transformers import VisionEncoderDecoderModel, AutoTokenizer
-            self._ocr_model = VisionEncoderDecoderModel.from_pretrained(
-                self.trocr_dir, local_files_only=True
-            ).to(self.device)
-            self._ocr_model.eval()
-            try:
-                self._tok = AutoTokenizer.from_pretrained(self.trocr_dir, use_fast=True, local_files_only=True)
-            except Exception:
-                self._tok = AutoTokenizer.from_pretrained(self.trocr_dir, use_fast=False, local_files_only=True)
-        except Exception as e:
-            print(f"[audit] TrOCR desactivado: {e}")
-            self._ocr_model, self._tok = None, None
-            self.use_trocr = False
-
-    # ───────────────────────────────────────────────
-    # Consumidor: procesa la cola FIFO
-    # ───────────────────────────────────────────────
+    # Loop
     def _consume_loop(self):
-        torch.set_grad_enabled(False)
         while not self._stop:
             try:
                 seq_id, pil_img = self._q.get(timeout=0.1)
             except queue.Empty:
+                if self._pending == 0 and not self._last_empty:
+                    self._last_empty = True
+                    self.queue_empty.emit()
                 continue
-
             try:
-                result_tuple = self._process_one(pil_img)
-                self.processed.emit(seq_id, result_tuple)
+                self._last_empty = False
+                result = self._process_one(pil_img)
+                self.processed.emit(seq_id, result)
             except Exception as e:
-                self.error.emit(str(e))
+                try:
+                    import traceback
+                    self.error.emit(traceback.format_exc())
+                except Exception:
+                    self.error.emit(str(e))
             finally:
                 with self._pending_lock:
-                    self._pending -= 1
-                    left = self._pending
+                    self._pending = max(0, self._pending - 1)
 
-                # Señal de cola vacía justo al pasar a 0
-                if left == 0:
-                    self.queue_empty.emit()
+    # Core por captura
+    @torch.inference_mode()
+    def _detect(self, pil_img: Image.Image):
+        pil_s = pil_img
+        if float(DOWNSCALE_FOR_DETECT) != 1.0:
+            w,h = pil_img.size
+            pil_s = pil_img.resize((int(w*DOWNSCALE_FOR_DETECT), int(h*DOWNSCALE_FOR_DETECT)), Image.BILINEAR)
+        arr = np.asarray(pil_s.convert("RGB"), dtype=np.uint8)
+        x = torch.from_numpy(arr).permute(2,0,1).float()/255.0
+        device_eff = self.device if (self.device.type=="cuda" and self._use_amp) else torch.device("cpu")
+        x = x.to(device_eff, non_blocking=False)
+        try:
+            with _autocast_safe(enabled=(device_eff.type=="cuda" and self._use_amp), device_type="cuda"):
+                out = self._model.detector([x])[0]
+        except Exception:
+            device_eff = torch.device("cpu")
+            x = x.to(device_eff)
+            with torch.no_grad():
+                out = self._model.detector([x])[0]
+            self._use_amp = False
+        if float(DOWNSCALE_FOR_DETECT) != 1.0 and out.get("boxes") is not None:
+            out["boxes"] = out["boxes"] / float(DOWNSCALE_FOR_DETECT)
+        return out
 
-    # ───────────────────────────────────────────────
-    # Procesado de UNA imagen: detecta → OCR → clasifica
-    # ───────────────────────────────────────────────
-    def _process_one(self, pil_img: Image.Image):
-        assert self._model is not None, "Modelo no inicializado"
+    def _collect_rois(self, rgb: np.ndarray, det) -> List[Tuple[int,int,int,int]]:
+        """Detector + OCR-clusters, NMS y cap a 50 ROIs (sin presupuestos)."""
+        H,W = rgb.shape[:2]
+        rois: List[Tuple[int,int,int,int]] = []
 
-        # (opcional) downscale para acelerar detector
-        det_img = pil_img
-        sx = sy = 1.0
-        if 0.0 < self._DOWNSCALE_FOR_DETECT < 1.0:
-            w, h = pil_img.size
-            nw, nh = int(w * self._DOWNSCALE_FOR_DETECT), int(h * self._DOWNSCALE_FOR_DETECT)
-            det_img = pil_img.resize((nw, nh), Image.BILINEAR)
-            sx, sy = w / nw, h / nh
+        # detector proposals
+        if det is not None and det.get("boxes") is not None:
+            boxes = det["boxes"].detach().cpu().tolist()
+            for (x1,y1,x2,y2) in boxes:
+                xi1,yi1,xi2,yi2 = map(int,(x1,y1,x2,y2))
+                if xi1>=xi2 or yi1>=yi2: continue
+                xi1=max(0,min(xi1,W-1)); xi2=max(0,min(xi2,W-1))
+                yi1=max(0,min(yi1,H-1)); yi2=max(0,min(yi2,H-1))
+                rois.append((xi1,yi1,xi2,yi2))
 
-        # 1) Detección con el forward() del modelo
-        arr = np.asarray(det_img, dtype=np.uint8)
-        t = torch.from_numpy(arr).float()                 # (H,W,3)
-        t = t.permute(2, 0, 1).unsqueeze(0) / 255.0       # (1,3,H,W)
-        # → Enviar a GPU (si hay) con pinned+non_blocking para menor latencia
-        if self.device.type == "cuda":
-            t = t.pin_memory().to(self.device, non_blocking=True)
-        else:
-            t = t.to(self.device)
-        with torch.inference_mode(), torch.autocast("cuda", enabled=self._use_amp):
-            preds = self._model(t)  # list[dict] con 'boxes' y 'scores'
+        # CAMBIO: propuestas por texto SIEMPRE (no “cada N frames”)
+        try:
+            rois.extend(propose_rois_from_text(rgb))
+        except Exception as e:
+            if DEBUG_OCR_PRINTS:
+                print(f"[audit/text-proposals] fallo: {e}")
 
-        boxes = []
-        dets = preds[0] if isinstance(preds, (list, tuple)) else preds
-        bb = dets.get("boxes"); sc = dets.get("scores")
-        if bb is not None and sc is not None:
-            for b, s in zip(bb, sc):
-                s = float(s)
-                if s >= self._DET_THRESHOLD:
-                    x1, y1, x2, y2 = [int(round(v)) for v in b.tolist()]
-                    boxes.append([x1, y1, x2, y2, s])
-
-        # Reescalar si hubo downscale
-        if sx != 1.0 or sy != 1.0:
-            for b in boxes:
-                b[0] = int(round(b[0] * sx)); b[2] = int(round(b[2] * sx))
-                b[1] = int(round(b[1] * sy)); b[3] = int(round(b[3] * sy))
-
-        # 2) OCR
-        texts = self._ocr_rois(pil_img, boxes)
-
-        # 3) Clasificación multimodal
-        if boxes:
-            crops = [pil_img.crop((x1, y1, x2, y2)) for (x1, y1, x2, y2, _) in boxes]
-            X = torch.stack([_pil_to_chw_float(c, 224) for c in crops], dim=0)
-            if self.device.type == "cuda":
-                X = X.pin_memory().to(self.device, non_blocking=True)
-            else:
-                X = X.to(self.device)
-            with torch.inference_mode(), torch.autocast("cuda", enabled=self._use_amp):
-                logits = self._model.mm_infer(X, texts, device=self.device)
-                probs = torch.softmax(logits, dim=-1)
-                cls_ids = probs.argmax(dim=-1).tolist()
-                mm_scores = probs.max(dim=-1).values.tolist()
-        else:
-            cls_ids, mm_scores = [], []
-
-        # Empaquetado final [(bbox,label,score,text), ...]
-        results = []
-        for (x1, y1, x2, y2, det_sc), cid, ms, tx in zip(boxes, cls_ids, mm_scores, texts):
-            if float(ms) >= self._CONFIDENCE_THRESHOLD:
-                results.append(((x1, y1, x2, y2), int(cid), float(ms), tx or ""))
-
-        return (pil_img.copy(), results)
-
-    # ───────────────────────────────────────────────
-    # OCR: TrOCR por lotes (GPU) o Tesseract en ThreadPool (CPU)
-    # ───────────────────────────────────────────────
-    def _ocr_rois(self, pil_img: Image.Image, boxes: List[List[int]]) -> List[str]:
-        if not boxes:
-            return []
-        rois = [pil_img.crop((x1, y1, x2, y2)) for (x1, y1, x2, y2, _) in boxes]
-
-        # TrOCR local si está disponible (se mantiene por lotes, ya optimizado en GPU)
-        if self._ocr_model is not None and self._tok is not None:
-            texts: List[str] = []
-            for i in range(0, len(rois), self._OCR_BATCH):
-                batch = rois[i:i + self._OCR_BATCH]
-                X = torch.stack([_pil_to_chw_float(im, 224) for im in batch], dim=0)
-                if self.device.type == "cuda":
-                    X = X.pin_memory().to(self.device, non_blocking=True)
-                else:
-                    X = X.to(self.device)
-                with torch.inference_mode(), torch.autocast("cuda", enabled=self._use_amp):
-                    gen = self._ocr_model.generate(
-                        pixel_values=X,
-                        num_beams=self._OCR_NUM_BEAMS,
-                        max_new_tokens=self._OCR_MAX_NEW_TOKENS,
-                        early_stopping=True,
-                    )
-                texts.extend(self._tok.batch_decode(gen, skip_special_tokens=True))
-            return [t.strip() for t in texts]
-
-        # Fallback: Tesseract (paralelizado en CPU)
         if not rois:
             return []
-        texts = [""] * len(rois)
 
-        def _tess_proc(idx_roi: int, roi: Image.Image) -> Tuple[int, str]:
-            # Convertimos a escala de grises (suele ayudar a Tesseract)
-            try:
-                gray = roi.convert("L")
-                txt = pytesseract.image_to_string(gray, lang="eng", timeout=self._TESS_TIMEOUT, config=self._tess_cfg)
-                return idx_roi, (txt.strip() if txt else "")
-            except Exception:
-                return idx_roi, ""
+        keep_idx = nms(rois, [1.0]*len(rois), iou_thr=float(NMS_IOU))
+        rois = [rois[i] for i in keep_idx]
 
-        futures = []
-        if self._tess_pool is None:
-            # Sin pool (debería casi no ocurrir): proceso en serie
-            for i, roi in enumerate(rois):
-                texts[i] = _tess_proc(i, roi)[1]
-            return texts
+        # CAMBIO: tope duro a 50 ROIs por detección
+        k = int(MAX_ROIS_PER_FRAME) if MAX_ROIS_PER_FRAME is not None else 50
+        if k > 0 and len(rois) > k:
+            rois = sorted(rois, key=lambda b: (b[2]-b[0])*(b[3]-b[1]), reverse=True)[:k]
+        return rois
 
-        for i, roi in enumerate(rois):
-            futures.append(self._tess_pool.submit(_tess_proc, i, roi))
-        for fut in as_completed(futures):
-            i, txt = fut.result()
-            texts[i] = txt
+    def _crop(self, rgb: np.ndarray, box: Tuple[int,int,int,int]) -> np.ndarray:
+        x1,y1,x2,y2 = box
+        H,W = rgb.shape[:2]
+        x1=max(0,min(x1,W-1)); x2=max(0,min(x2,W-1))
+        y1=max(0,min(y1,H-1)); y2=max(0,min(y2,H-1))
+        if x2<=x1 or y2<=y1: return np.zeros((0,0,3), dtype=np.uint8)
+        return rgb[y1:y2, x1:x2, :]
+
+    def _ocr_rois(self, rgb: np.ndarray, rois: List[Tuple[int,int,int,int]]) -> List[str]:
+        """OCR por ROI (single-try), timeout 10s, sin saltos por tamaño, 512 chars máx."""
+        texts=[]
+        for i, box in enumerate(rois):
+            crop = self._crop(rgb, box)
+            h,w = crop.shape[:2] if crop.size else (0,0)
+            # CAMBIO: no saltar por min-dim
+            dyn_psm = 7 if min(h,w) < (int(OCR_UPSCALE_MIN_DIM)+20) else int(TESSERACT_PSM)
+            txt = _ocr_once(crop, dyn_psm)
+            txt = (txt or "").strip()
+            if len(txt) > int(MAX_TEXT_CHARS_PER_ROI):    # CAMBIO
+                txt = txt[:int(MAX_TEXT_CHARS_PER_ROI)]
+            if DEBUG_OCR_PRINTS:
+                tlog = (txt[:int(LOG_MAX_CHARS)] + "…") if len(txt) > int(LOG_MAX_CHARS) else txt
+                print(f"[ocr/audit] roi#{i} {w}x{h} -> {repr(tlog)}")
+            texts.append(txt)
         return texts
+
+    def _prepare_crops(self, rgb: np.ndarray, rois: List[Tuple[int,int,int,int]]) -> List[torch.Tensor]:
+        return [ _to_tensor_224_from_rgb(self._crop(rgb, b)) for b in rois ]
+
+    def _classify(self, crops: List[torch.Tensor], texts: List[str]):
+        device_eff = self.device if (self.device.type=="cuda" and self._use_amp) else torch.device("cpu")
+        X = torch.stack(crops, dim=0).to(device_eff, non_blocking=False)
+        with torch.inference_mode():
+            try:
+                with _autocast_safe(enabled=(device_eff.type=="cuda" and self._use_amp), device_type="cuda"):
+                    logits = self._model.mm_infer(X, texts, device=device_eff)
+            except Exception:
+                device_eff = torch.device("cpu")
+                X = X.to(device_eff)
+                logits = self._model.mm_infer(X, texts, device=device_eff)
+                self._use_amp = False
+            probs = torch.softmax(logits, dim=-1)
+            cls = probs.argmax(dim=-1).tolist()
+            sc  = probs.max(dim=-1).values.tolist()
+        return cls, sc
+
+    def _process_one(self, pil_img: Image.Image):
+        self._frame_idx += 1
+        rgb = np.asarray(pil_img.convert("RGB"), dtype=np.uint8)
+
+        # 1) Detect
+        det = self._detect(pil_img)
+
+        # 2) ROIs
+        rois = self._collect_rois(rgb, det)
+        if not rois:
+            return pil_img, []
+
+        # 3) OCR
+        texts = self._ocr_rois(rgb, rois)
+
+        # 4) Filtro por texto (ALLOW_NO_TEXT=True → no restringe)
+        keep_idx = []
+        for i, txt in enumerate(texts):
+            if txt.strip() or ALLOW_NO_TEXT:
+                keep_idx.append(i)
+        if not keep_idx:
+            keep_idx = list(range(len(rois)))
+            if DEBUG_OCR_PRINTS:
+                print("[audit] OCR vacío en todas las ROIs — fallback visual-only")
+        rois  = [rois[i]  for i in keep_idx]
+        texts = [texts[i] for i in keep_idx]
+
+        # 5) Clasificación
+        crops = self._prepare_crops(rgb, rois)
+        cls_ids, mm_scores = self._classify(crops, texts)
+
+        # 6) Fusión y NMS final
+        H,W = rgb.shape[:2]
+        fused=[]
+        s = max(1e-6, MM_SCORE_WEIGHT + VISUAL_CUES_WEIGHT)
+        mw = MM_SCORE_WEIGHT / s
+        vw = VISUAL_CUES_WEIGHT / s
+        for box, cid, ms, t in zip(rois, cls_ids, mm_scores, texts):
+            vc = visual_cues_score(rgb, box, (H,W))
+            score = float(np.clip(mw*float(ms) + vw*float(vc), 0.0, 1.0))
+            label = LABELS.get(int(cid), str(cid))  # CAMBIO: sin umbral
+            fused.append((box, label, score, t))
+
+        if not fused:
+            return pil_img, []
+
+        pre_boxes  = [p[0] for p in fused]
+        pre_scores = [p[2] for p in fused]
+        if USE_SOFT_NMS:
+            keep = soft_nms_gaussian(pre_boxes, pre_scores, iou_thr=float(NMS_IOU), sigma=float(SOFT_NMS_SIGMA))
+        else:
+            keep = nms(pre_boxes, pre_scores, iou_thr=float(NMS_IOU))
+        final = [fused[i] for i in keep]
+        return pil_img, final

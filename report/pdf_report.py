@@ -1,3 +1,10 @@
+"""Generación de informes PDF con anotaciones y estadísticas.
+
+Incluye utilidades para renderizar capturas anotadas, construir un índice con
+enlaces, mostrar estadísticas y glosario, y maquetar el informe de forma
+robusta usando fpdf2. Opcionalmente incorpora un gráfico de tarta con
+matplotlib si está disponible.
+"""
 # utils/pdf_report.py
 from __future__ import annotations
 
@@ -51,6 +58,7 @@ except Exception:
 # Clase PDF base con helpers de tipografía y saneado de texto
 # ──────────────────────────────────────────────────────────────────────────────
 class ReportPDF(FPDF):
+    """Extensión de ``FPDF`` con fuentes y helpers de saneado/maquetación."""
     def __init__(self, orientation="P", unit="mm", format="A4"):
         super().__init__(orientation=orientation, unit=unit, format=format)
         self.set_auto_page_break(auto=True, margin=12)
@@ -66,6 +74,7 @@ class ReportPDF(FPDF):
         self.COLOR_GRAY_2 = (206, 212, 218)
 
     def register_fonts(self):
+        """Intenta registrar una pareja Regular/Bold Unicode; si falla, usa core font."""
         candidates = [
             ("DejaVu", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
              "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
@@ -258,6 +267,7 @@ def _draw_boxes_on_image(
 # Gráfico de distribución por categorías
 # ──────────────────────────────────────────────────────────────────────────────
 def _build_distribution_chart(counts: Dict[str, int]) -> io.BytesIO | None:
+    """Construye un gráfico de tarta en memoria para la distribución por categorías."""
     if not _HAS_MPL or not counts:
         return None
     labels = list(counts.keys())
@@ -295,6 +305,7 @@ def _bookmark(pdf: ReportPDF, title: str, level: int = 0):
         pass
 
 def _add_title(pdf: ReportPDF, title: str, level: int = 0):
+    """Añade un título y un bookmark/section si la versión de fpdf2 lo soporta."""
     pdf.set_x(pdf.l_margin)
     pdf.set_font(pdf.base_font, "B", 18)
     pdf.set_text_color(*pdf.COLOR_TEXT)
@@ -303,6 +314,7 @@ def _add_title(pdf: ReportPDF, title: str, level: int = 0):
     _bookmark(pdf, title, level=level)
 
 def _add_subtitle(pdf: ReportPDF, subtitle: str):
+    """Añade un subtítulo secundario con estilo atenuado."""
     pdf.set_x(pdf.l_margin)
     pdf.set_font(pdf.base_font, "", 12)
     pdf.set_text_color(*pdf.COLOR_MUTED)
@@ -358,6 +370,7 @@ def _add_stats_page(
     n_total: int,
     modo_empleado: Optional[str],
 ):
+    """Crea la página de estadísticas (encabezado, gráfico de tarta y tabla)."""
     pdf.add_page()
     _add_title(pdf, "Estadísticas", level=0)
     pdf.set_x(pdf.l_margin)

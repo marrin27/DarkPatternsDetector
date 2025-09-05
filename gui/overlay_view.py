@@ -1,7 +1,18 @@
+"""Vista superpuesta (overlay) basada en QGraphicsView.
+
+Coordina la ejecución en dos modos:
+- LIVE: vigilancia continua con detección en tiempo real.
+- AUDIT: capturas bajo demanda procesadas en cola por un worker.
+
+Gestiona la UI (menú flotante, botones, tooltips), el feedback visual del
+borde, la comunicación con hilos (vigilancia, auditoría e informe) y la
+generación del informe PDF.
+"""
 # gui/overlay_view.py — Auditoría con cola (OPTIMIZADO + encolado seguro) — CORREGIDO
 from __future__ import annotations
 
 import datetime
+import time
 import os
 import warnings
 import numpy as np
@@ -35,9 +46,16 @@ VOCAB2BERT = {30522: "bert-base-uncased", 28996: "bert-base-cased", 119547: "ber
 
 
 class OverlayGraphicsView(QGraphicsView):
+    """Overlay de pantalla completa para detección y auditoría.
+
+    Crea una escena transparente, dibuja detecciones como elementos gráficos y
+    ofrece controles flotantes para alternar modos, pausar/reanudar, capturar y
+    exportar informes.
+    """
     enqueue_to_audit = pyqtSignal(object, int)
 
     def __init__(self):
+        """Inicializa la vista, escena, menú y subcomponentes/hilos."""
         super().__init__()
         self._init_view_properties()
         self._init_scene()
@@ -46,7 +64,7 @@ class OverlayGraphicsView(QGraphicsView):
         self.qta = qta
 
         self.device = DEVICE
-        self.checkpoint_path = "model_alt.pth"
+        self.checkpoint_path = "model.pth"
 
         self.detection_mode  = DetectionMode.LIVE
         self.audit_captures  = []
@@ -90,6 +108,10 @@ class OverlayGraphicsView(QGraphicsView):
 
         self._report_active = False  # CAMBIO: para no pisar estados del informe desde AUDIT
 
+        # Throttle for border flash to keep UI smooth in LIVE
+        self._last_flash_ms = 0.0
+        self._flash_min_interval_ms = 1200.0
+
         self.init_menu()
         self.load_model()
 
@@ -102,6 +124,7 @@ class OverlayGraphicsView(QGraphicsView):
 
     # ---------- vista/escena ----------
     def _init_view_properties(self):
+        """Aplica propiedades de ventana/viewport para un overlay transparente."""
         self.setInteractive(True)
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
@@ -114,6 +137,7 @@ class OverlayGraphicsView(QGraphicsView):
         self.setMouseTracking(True)
 
     def _init_scene(self):
+        """Crea la escena y agenda el ajuste de geometría a pantalla completa."""
         self.scene = QGraphicsScene(self)
         self.setScene(self.scene)
         self.setBackgroundBrush(QBrush(Qt.GlobalColor.transparent))
@@ -121,12 +145,14 @@ class OverlayGraphicsView(QGraphicsView):
         QTimer.singleShot(15, self._show_and_fix_scene)
 
     def _show_and_fix_scene(self):
+        """Muestra a pantalla completa y ajusta la `sceneRect` al tamaño actual."""
         self.showFullScreen()
         screen_geo = QApplication.primaryScreen().geometry()
         self._set_scene_rect_from_geometry(screen_geo)
         self.init_border()
 
     def _set_scene_rect_from_geometry(self, geo):
+        """Sincroniza la geometría de la escena y actualiza el borde decorativo."""
         rectf = QRectF(geo)
         self.setSceneRect(rectf)
         self.scene.setSceneRect(rectf)
@@ -138,6 +164,7 @@ class OverlayGraphicsView(QGraphicsView):
 
     # ---------- borde feedback ----------
     def init_border(self):
+        """Crea un borde redondeado con efecto glow alrededor de la pantalla."""
         if self._border_item:
             try:
                 self.scene.removeItem(self._border_item)
@@ -167,6 +194,7 @@ class OverlayGraphicsView(QGraphicsView):
         self._border_shadow = glow
 
     def _update_border_geometry(self):
+        """Actualiza la ruta del borde cuando cambia el tamaño de la escena."""
         if not self._border_item:
             return
         rect = self.sceneRect().adjusted(1, 1, -1, -1)
@@ -174,19 +202,20 @@ class OverlayGraphicsView(QGraphicsView):
         path.addRoundedRect(rect, self._border_corner_radius, self._border_corner_radius)
         self._border_item.setPath(path)
 
-    def flash_border(self, duration: int = 400):
+    def flash_border(self, duration: int = 450):
+        """Animación breve para resaltar el borde (feedback de eventos)."""
         if not self._border_item:
             return
         base_color  = BORDER_COLOR
-        flash_color = QColor(SECONDARY_COLOR).lighter(130)
+        flash_color = QColor(SECONDARY_COLOR).lighter(115)  # más intenso
         base_w      = BORDER_WIDTH
-        flash_w     = base_w + 3
+        flash_w     = base_w + 6                           # trazo más grueso en flash
 
         glow = self._border_shadow
         base_blur = max(10, int(self._border_glow_max_blur * 0.5))
-        flash_blur = self._border_glow_max_blur
+        flash_blur = int(max(self._border_glow_max_blur, self._border_glow_max_blur * 1.6))
         base_alpha = int(255 * self._border_glow_strength * 0.45)
-        flash_alpha = int(255 * min(1.0, self._border_glow_strength * 1.25))
+        flash_alpha = int(255 * min(1.0, self._border_glow_strength * 1.60))
 
         anim = QVariantAnimation(self)
         anim.setDuration(duration)
@@ -230,11 +259,13 @@ class OverlayGraphicsView(QGraphicsView):
 
     # ---------- iconos ----------
     def _icon(self, key: str, fa_name: str, color: str = "white") -> QIcon:
+        """Obtiene y cachea un icono de qtawesome por clave."""
         if key not in self._icon_cache:
             self._icon_cache[key] = self.qta.icon(fa_name, color=color)
         return self._icon_cache[key]
 
     def _icon_pix(self, key: str, size: int) -> QIcon:
+        """Convierte un icono cacheado a pixmap de tamaño fijo y lo cachea."""
         cache_key = (key, size)
         if cache_key not in self._pix_cache:
             icon = self._icon_cache[key]
@@ -243,12 +274,14 @@ class OverlayGraphicsView(QGraphicsView):
 
     # ---------- menú ----------
     def init_menu(self):
+        """Crea el polígono decorativo y el widget del menú flotante."""
         width, height = MENU_WIDTH, MENU_HEIGHT
         x_center = (QApplication.primaryScreen().geometry().width() - width) // 2
         self._create_menu_polygon(width, height, x_center)
         self._create_menu_widget(width, height, x_center)
 
     def _create_menu_polygon(self, width, height, x_center):
+        """Dibuja el polígono base que actúa como disparador del menú."""
         polygon = QPolygonF([QPointF(0, 0), QPointF(width, 0), QPointF(width - 20, height), QPointF(20, height)])
         self.menu_polygon = QGraphicsPolygonItem(polygon)
         self.menu_polygon.setBrush(QBrush(MENU_COLOR))
@@ -262,6 +295,7 @@ class OverlayGraphicsView(QGraphicsView):
         self.scene.addItem(self.menu_polygon)
 
     def _create_menu_widget(self, width, height, x_center):
+        """Construye el menú flotante y botones con estilos e iconos."""
         self.menu_widget = DraggableMenu(width, height, self, show_bg=False)
 
         self._icon_cache = {
@@ -274,7 +308,9 @@ class OverlayGraphicsView(QGraphicsView):
             "cam": self.qta.icon('fa5s.camera', color='white'),
             "cam_dis": self.qta.icon('fa5s.camera', color='gray'),
             "live": self.qta.icon('fa5s.eye', color='white'),
+            "live_dis": self.qta.icon('fa5s.eye', color='gray'),
             "audit": self.qta.icon('fa5s.balance-scale', color='white'),
+            "audit_dis": self.qta.icon('fa5s.balance-scale', color='gray'),
             "broom": self.qta.icon('fa5s.broom', color='white'),
             "angle_up": self.qta.icon('fa5s.angle-up', color='white'),
             "close": self.qta.icon('fa5s.times', color='white'),
@@ -297,7 +333,8 @@ class OverlayGraphicsView(QGraphicsView):
             QPushButton{ background-color: rgba(255,193,7,255); color: white; border: none; border-radius: 6px; }
             QPushButton:hover{  background-color: rgba(255,193,7,230); }
             QPushButton:pressed{background-color: rgba(255,193,7,210); }
-            QPushButton:disabled{background-color: rgba(255,193,7,110); color: rgba(255,255,255,150);}
+            /* Disabled: keep amber, slightly grayed */
+            QPushButton:disabled{ background-color: rgba(255,193,7,130); color: rgba(255,255,255,185); }
         """)
 
         self.status_label = QLabel(DetectionStatus.PAUSED.value, self.menu_widget)
@@ -308,6 +345,20 @@ class OverlayGraphicsView(QGraphicsView):
         self.clear_button  = self._create_button(self.menu_widget, "broom",   "Limpiar recuadros visibles",           329, base_style, self.on_clear_pressed)
         self.report_button = self._create_button(self.menu_widget, "pdf_dis", "Generar informe (Live/Auditoría)",    364, base_style, self.handle_report)
         self.report_button.setEnabled(False)
+        # Badge para mostrar pendientes en AUDIT
+        from PyQt6.QtWidgets import QLabel as _QLabel
+        self.report_badge = _QLabel(self.menu_widget)
+        self.report_badge.setText("")
+        self.report_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        # Estilo: círculo ámbar con texto blanco
+        self.report_badge.setStyleSheet(
+            "color: white; background-color: rgba(255,193,7,230);"
+            "border-radius: 9px; font-size: 8pt; padding-left:2px; padding-right:2px;"
+        )
+        # Posicionar en la esquina superior-derecha del botón de informe
+        _bx, _by, _bw, _bh = 364, 4, 30, 24  # coincide con geometría usada al crear el botón
+        self.report_badge.setGeometry(_bx + _bw - 10, _by - 4, 18, 18)
+        self.report_badge.hide()
         self.toggle_button = self._create_button(self.menu_widget, "angle_up","Ocultar menú",                         399, base_style, self.hide_menu)
         self.capture_button= self._create_button(self.menu_widget, "cam",     "Capturar pantalla (Modo Auditoría)",  434, base_style, self.capture_audit_screen)
         self.pause_button  = self._create_button(self.menu_widget, "play",    "Pausar/Reanudar la detección (Live)", 434, base_style, self.toggle_detection)
@@ -331,7 +382,9 @@ class OverlayGraphicsView(QGraphicsView):
     # ---------- UI / modo ----------
     def _update_mode_button_ui(self):
         locked = self._mode_locked()
-        self.mode_button.setEnabled(not locked and not self._limit_reached)
+        enabled = (not locked) and (not self._limit_reached)
+        self.mode_button.setEnabled(enabled)
+        # Always use primary icon; color change handled by button style
         if self.detection_mode == DetectionMode.LIVE:
             self.mode_button.setIcon(self._icon_pix("live", BUTTON_ICON_SIZE))
             tip = "Modo: Vigilancia en Vivo · Clic para cambiar a Auditoría"
@@ -339,34 +392,51 @@ class OverlayGraphicsView(QGraphicsView):
             self.mode_button.setIcon(self._icon_pix("audit", BUTTON_ICON_SIZE))
             tip = "Modo: Auditoría · Clic para cambiar a Vigilancia en Vivo"
         if locked:
-            tip = "Cambio de modo bloqueado: ejecución iniciada o capturas realizadas. Cierra la ejecución para cambiar."
+            tip = "Cambio de modo bloqueado: ya hubo detección o captura. Cierra la ejecución para cambiar."
         if self._limit_reached:
             tip = DetectionStatus.LIMIT_REACHED.value
         self.mode_button.setToolTip(tip)
 
     def hide_menu(self):
+        """Oculta el widget de menú y deja visible el polígono para volver a abrirlo."""
         self.menu_proxy.widget().hide()
         self.menu_polygon.setPos(self.menu_polygon.pos().x(), -20)
         self.menu_polygon.setToolTip("Haz clic para volver a mostrar el menú")
 
     def show_menu(self):
+        """Muestra el widget de menú y limpia el tooltip del polígono."""
         self.menu_proxy.widget().show()
         self.menu_polygon.setZValue(0)
         self.menu_polygon.setPos(self.menu_proxy.pos())
         self.menu_polygon.setToolTip("")
 
     def update_status(self, text):
+        """Actualiza el texto de estado en la barra del menú."""
         self.status_label.setText(text)
         self.current_status = text
 
     # ---------- tooltips detección ----------
     def show_detection_tooltip(self, box, _cursor_pos=None):
-        if isinstance(box.label, str):
-            label_id = next((k for k, v in LABELS.items() if v == box.label), None)
-            label_name = box.label
-        else:
-            label_id = int(box.label)
-            label_name = LABELS.get(label_id, str(box.label))
+        """Muestra tooltip enriquecido con categoría, confianza y descripción."""
+        # Resolver id y nombre de forma robusta (admite int, str numérica o nombre)
+        label_id = None
+        label_name = str(box.label)
+        try:
+            if isinstance(box.label, int):
+                label_id = int(box.label)
+            elif isinstance(box.label, str):
+                s = box.label.strip()
+                if s.isdigit():
+                    label_id = int(s)
+                else:
+                    # Buscar por nombre (case-insensitive)
+                    for k, v in LABELS.items():
+                        if v == s or v.lower() == s.lower():
+                            label_id = k; break
+            if label_id is not None:
+                label_name = LABELS.get(label_id, label_name)
+        except Exception:
+            pass
         desc = LABEL_DESCRIPTIONS.get(label_id, "Sin descripción disponible.")
         html = f"<b>{label_name}</b><br><span>Confianza: {100 * box.confidence:.0f}%</span><p>{desc}</p>"
 
@@ -376,10 +446,12 @@ class OverlayGraphicsView(QGraphicsView):
         self.tooltip.show_tooltip(html, prefer_rect)
 
     def hide_detection_tooltip(self):
+        """Oculta el tooltip de detección si está visible."""
         self.tooltip.hide_tooltip()
 
     # ---------- LIVE ----------
     def pause_detection(self):
+        """Pausa la vigilancia en vivo y actualiza el estado/UI."""
         self.running = False
         if self.live_thread:
             try: self.live_thread.pause()
@@ -388,6 +460,7 @@ class OverlayGraphicsView(QGraphicsView):
         self.pause_button.setIcon(self._icon_pix("play", BUTTON_ICON_SIZE))
 
     def resume_detection(self):
+        """Reanuda (o crea) el hilo de vigilancia y ajusta la UI."""
         if self._limit_reached:
             QMessageBox.information(self, "Aviso", DetectionStatus.LIMIT_REACHED.value)
             return
@@ -397,7 +470,8 @@ class OverlayGraphicsView(QGraphicsView):
             self.live_thread.error.connect(self._on_live_error)  # CAMBIO: manejar errores LIVE
             self.live_thread.started.connect(lambda: _log("LiveThread started"))
             self.live_thread.finished.connect(lambda: _log("LiveThread finished"))
-            self.live_thread.start()
+            # (A) Arrancar con prioridad baja para no bloquear la UI
+            self.live_thread.start(QThread.Priority.LowestPriority)
 
         self.running = True
         self.live_started = True
@@ -410,6 +484,7 @@ class OverlayGraphicsView(QGraphicsView):
         self._update_mode_button_ui()
 
     def toggle_detection(self):
+        """Alterna entre pausar y reanudar en modo LIVE."""
         if self._limit_reached:
             QMessageBox.information(self, "Aviso", DetectionStatus.LIMIT_REACHED.value)
             return
@@ -422,11 +497,13 @@ class OverlayGraphicsView(QGraphicsView):
 
     # ---------- overlay ----------
     def on_clear_pressed(self):
+        """Handler del botón Limpiar: elimina cajas del overlay si existen."""
         if not self.boxes:
             return
         self.clear_overlay()
 
     def clear_overlay(self):
+        """Elimina todas las cajas y oculta cualquier tooltip visible."""
         for box in self.boxes:
             box.set_hover(False)
             self.scene.removeItem(box)
@@ -438,9 +515,15 @@ class OverlayGraphicsView(QGraphicsView):
 
     # ---------- modo ----------
     def _mode_locked(self) -> bool:
-        return bool(self.live_started or self.audit_started)
+        """Indica si el cambio de modo está bloqueado por actividad previa.
+
+        - LIVE: bloquea tras la primera detección.
+        - AUDIT: bloquea tras la primera captura.
+        """
+        return bool((self._det_events > 0) or (self._cap_events > 0))
 
     def toggle_mode(self):
+        """Cambia entre LIVE y AUDIT, respetando bloqueos por actividad previa."""
         if self._limit_reached:
             QMessageBox.information(self, "Aviso", DetectionStatus.LIMIT_REACHED.value)
             return
@@ -455,6 +538,7 @@ class OverlayGraphicsView(QGraphicsView):
         self._apply_mode_ui()
 
     def _apply_mode_ui(self):
+        """Ajusta la visibilidad y estado de controles según el modo actual."""
         audit = (self.detection_mode == DetectionMode.AUDIT)
         self.capture_button.setVisible(audit)
         self.pause_button.setVisible(not audit)  # truco para mantener valor; pero evitamos complicaciones
@@ -475,6 +559,7 @@ class OverlayGraphicsView(QGraphicsView):
 
     # ---------- AUDIT (cola + encolado) ----------
     def _ensure_audit_worker_started(self):
+        """Crea el hilo/worker de auditoría y conecta señales si no existe."""
         if self._audit_worker is not None:
             return
         self._audit_thread = QThread()
@@ -483,9 +568,7 @@ class OverlayGraphicsView(QGraphicsView):
             device=self.device,
             checkpoint_path=self.checkpoint_path,
             num_classes=15,
-            text_model_name="bert-base-multilingual-cased",
-            use_trocr=False,
-            trocr_dir=""
+            text_model_name="bert-base-multilingual-cased"
         )
         self._audit_worker.moveToThread(self._audit_thread)
 
@@ -502,6 +585,7 @@ class OverlayGraphicsView(QGraphicsView):
         self._audit_thread.start()
 
     def capture_audit_screen(self):
+        """Captura la pantalla y encola la imagen para su procesamiento en AUDIT."""
         if self._limit_reached:
             QMessageBox.information(self, "Aviso", DetectionStatus.LIMIT_REACHED.value)
             return
@@ -541,19 +625,31 @@ class OverlayGraphicsView(QGraphicsView):
                 self.update_status(DetectionStatus.AUDIT_WAITING.value)
 
     def _on_audit_processed(self, seq_id: int, result_tuple):
+        """Recibe resultados del worker de auditoría y actualiza el estado/UI."""
         pil_img, detecciones = result_tuple
-        self.informe_data.append((pil_img, detecciones))
+        # Normaliza etiquetas a nombres para coherencia con LIVE y con el PDF
+        try:
+            norm_dets = []
+            for (box, label, score, text) in detecciones:
+                if not isinstance(label, str):
+                    label = LABELS.get(int(label), str(label))
+                norm_dets.append((box, label, score, text))
+        except Exception:
+            norm_dets = detecciones
+        self.informe_data.append((pil_img, norm_dets))
         if self._audit_pending > 0:
             self._audit_pending -= 1
         self._update_report_button_state()
         _log(f"[audit] procesada captura #{seq_id}; pendientes={self._audit_pending}")
 
     def _on_audit_queue_empty(self):
+        """Señal de cola vacía: actualiza contadores y el botón de informe."""
         self._audit_pending = 0
         self._update_report_button_state()
         _log("[audit] cola vacía")
 
     def _on_audit_error(self, message: str):
+        """Muestra error de auditoría y deja el estado coherente."""
         QMessageBox.critical(self, "Error en auditoría", message)
         if not self._report_active:  # CAMBIO
             self.update_status(DetectionStatus.AUDIT_ERROR.value)
@@ -561,42 +657,56 @@ class OverlayGraphicsView(QGraphicsView):
 
     # ---------- Informe ----------
     def _guard_report_status(self):
-        """CAMBIO: wrapper para evitar que AUDIT sobrescriba estados de informe."""
+        """Evita que AUDIT sobrescriba estados cuando el informe está activo."""
         if self._report_active:
             return False
         return True
 
     def _set_report_active(self, active: bool):
-        """CAMBIO: marca/unmarca estado de informe para proteger la barra de estado."""
+        """Marca/desmarca el estado de informe activo para proteger la barra."""
         self._report_active = bool(active)
 
     def _update_report_button_state(self):
-        """
-        CAMBIO (regla final):
-        - LIVE  → habilitar si hay ≥1 entrada en informe_data.
-        - AUDIT → habilitar desde la primera captura (pending>0) o si ya hay datos.
-                  Si hay pending>0, el click avisará y NO generará todavía.
-        Además:
-        - Si _report_active=True no cambiamos el status_label desde aquí.
-        - Si estamos en AUDIT y pending>0 → status = AUDIT_PENDING
-          Else en AUDIT sin pending → AUDIT_WAITING
+        """Habilita/inhabilita el botón de informe y actualiza su tooltip.
+
+        Reglas principales:
+        - LIVE: habilitado si existe al menos una detección almacenada.
+        - AUDIT: deshabilitado mientras haya pendientes; habilitado cuando no
+          hay pendientes y existen datos procesados.
+        Además, actualiza el badge con el número de pendientes en AUDIT.
         """
         if self.detection_mode == DetectionMode.LIVE:
             can_report = (len(self.informe_data) > 0)
+            self.report_badge.hide()
         else:
-            can_report = (self._audit_pending > 0) or (len(self.informe_data) > 0)
+            # En AUDIT: deshabilitado mientras haya pendientes
+            pending = int(self._audit_pending)
+            has_data = (len(self.informe_data) > 0)
+            can_report = (pending == 0 and has_data)
+            if pending > 0:
+                self.report_badge.setText(str(pending))
+                self.report_badge.show()
+                self.report_button.setToolTip(f"Generar informe (pendientes: {pending})")
+            else:
+                self.report_badge.hide()
+                self.report_button.setToolTip("Generar informe (todos procesados)")
 
         self.report_button.setEnabled(can_report)
         self.report_button.setIcon(self._icon_pix("pdf_en" if can_report else "pdf_dis", BUTTON_ICON_SIZE))
 
         # Actualiza la status bar solo si no hay informe activo
         if not self._report_active and self.detection_mode == DetectionMode.AUDIT:
-            if self._audit_pending > 0:
-                self.update_status(DetectionStatus.AUDIT_PENDING.value)
+            if pending > 0:
+                # Mantener 'Esperando captura' (no mostrar 'Procesando')
+                self.update_status(DetectionStatus.AUDIT_WAITING.value)
+            elif has_data:
+                # Mostrar 'Informe disponible' durante 2s y volver a 'Esperando captura'
+                self.update_status_special(DetectionStatus.REPORT_AVAILABLE.value, delay=2000)
             else:
                 self.update_status(DetectionStatus.AUDIT_WAITING.value)
 
     def handle_report(self):
+        """Gestiona el flujo de generación de informe según el modo actual."""
         # LIVE
         if self.detection_mode == DetectionMode.LIVE:
             if not self.informe_data:
@@ -608,7 +718,7 @@ class OverlayGraphicsView(QGraphicsView):
         # AUDIT: el botón puede estar activo aunque haya pendientes → avisamos
         if self._audit_pending > 0:
             QMessageBox.information(
-                self, "Procesando",
+                self, "Esperando captura",
                 f"Todavía hay {self._audit_pending} captura(s) en proceso. "
                 "El informe estará disponible cuando termine(n)."
             )
@@ -621,6 +731,7 @@ class OverlayGraphicsView(QGraphicsView):
         self._choose_and_start_report()
 
     def _choose_and_start_report(self):
+        """Pregunta ruta de salida y lanza la generación del informe en un hilo."""
         filepath, _ = QFileDialog.getSaveFileName(
             self, "Guardar informe PDF",
             f"informe_darkpatterns_{datetime.datetime.now():%Y%m%d_%H%M%S}.pdf",
@@ -632,6 +743,7 @@ class OverlayGraphicsView(QGraphicsView):
         self._start_report_generation(filepath)
 
     def _start_report_generation(self, filepath: str):
+        """Arranca el hilo de reporte y bloquea controles durante su ejecución."""
         if self._report_thread and self._report_thread.isRunning():
             return
         self._set_report_active(True)  # CAMBIO: proteger estados mientras se genera
@@ -649,12 +761,14 @@ class OverlayGraphicsView(QGraphicsView):
         self._report_thread.start()
 
     def _on_report_finished(self, path: str):
+        """Callback de éxito: restaura UI y notifica estado listo."""
         QApplication.restoreOverrideCursor()
         self._set_controls_enabled(True)
         self.update_status_special(DetectionStatus.REPORT_READY.value)
         self._set_report_active(False)  # CAMBIO: volver a permitir estados AUDIT
 
     def _on_report_error(self, message: str):
+        """Callback de error: informa y restaura el estado de la UI."""
         QApplication.restoreOverrideCursor()
         self._set_controls_enabled(True)
         # CAMBIO: usa REPORT_ERROR si algo falla
@@ -663,6 +777,7 @@ class OverlayGraphicsView(QGraphicsView):
         QMessageBox.critical(self, "Error al generar el PDF", message)
 
     def _set_controls_enabled(self, enabled: bool):
+        """Habilita/deshabilita botones del menú acorde al estado/acción en curso."""
         for w in (self.mode_button, self.report_button, self.pause_button,
                   self.capture_button, self.toggle_button, self.close_button):
             if w is not None:
@@ -682,8 +797,9 @@ class OverlayGraphicsView(QGraphicsView):
 
     # ---------- modelo ----------
     def load_model(self):
+        """Carga el modelo multimodal y mapea checkpoints con nombres diversos."""
         import torch
-        from train.model import MultimodalFasterRCNN_EfficientB0
+        from model import MultimodalFasterRCNN_EfficientB0
 
         ckpt_sd = None
         if os.path.exists(self.checkpoint_path):
@@ -743,6 +859,11 @@ class OverlayGraphicsView(QGraphicsView):
             for anchor in ("vision_encoder.", "text_encoder.", "mm_head.", "detector.", "rpn.", "roi_heads."):
                 if anchor in nk and not nk.startswith(anchor):
                     nk = nk[nk.index(anchor):]; break
+            # Normalizar nombres antiguos de capas: beta/gamma -> bias/weight
+            if ".beta" in nk:
+                nk = nk.replace(".beta", ".bias")
+            if ".gamma" in nk:
+                nk = nk.replace(".gamma", ".weight")
             new_sd[nk] = v
 
         model_sd = self.model.state_dict()
@@ -754,6 +875,10 @@ class OverlayGraphicsView(QGraphicsView):
 
     # ---------- LIVE resultados ----------
     def on_detections_ready(self, data):
+        """Recibe resultados del hilo LIVE, sincroniza UI y dibuja cajas."""
+        # (C) Throttle de señales a ~8 FPS (120 ms) para mantener fluidez del menú
+        now_ms = time.perf_counter() * 1000.0
+        throttle = (now_ms - getattr(self, "_last_live_ui_ms", 0.0)) < 120.0
         # Ajuste adaptativo de intervalo
         min_interval = 100; max_interval = 2000
         elapsed = data.get('elapsed', 350)
@@ -776,44 +901,84 @@ class OverlayGraphicsView(QGraphicsView):
             return
 
         pil_img, detecciones = result
+        # Registrar para informe y activar botón (LIVE) SIEMPRE, incluso bajo throttle
+        if detecciones:
+            self.informe_data.append((pil_img.copy(), detecciones.copy()))
+            self._update_report_button_state()
+
+        # Si estamos en throttle, saltamos el pintado pesado pero dejamos habilitado el informe
+        if throttle:
+            return
+
+        self._last_live_ui_ms = now_ms
+
         if self.last_detections == detecciones:
             return
 
         self.last_detections = detecciones
         self.clear_overlay()
 
-        # Registrar para informe y activar botón (LIVE)
-        self.informe_data.append((pil_img.copy(), detecciones.copy()))
-        self._update_report_button_state()
-
         scene_w = max(1.0, self.scene.width())
         scene_h = max(1.0, self.scene.height())
         scale_x = pil_img.size[0] / scene_w
         scale_y = pil_img.size[1] / scene_h
 
-        for priority, ((x1, y1, x2, y2), label, conf, text) in enumerate(detecciones[::-1]):
+        # Preparar detecciones con áreas escaladas para priorizar hover por cajas pequeñas
+        prepared = []
+        for (x1, y1, x2, y2), label, conf, text in detecciones:
             x1_corr = x1 / scale_x; y1_corr = y1 / scale_y
             x2_corr = x2 / scale_x; y2_corr = y2 / scale_y
-            box = DetectionBox((x1_corr, y1_corr, x2_corr - x1_corr, y2_corr - y1_corr), label, conf, view=self)
-            box.setZValue(priority)
+            w = max(0.0, x2_corr - x1_corr)
+            h = max(0.0, y2_corr - y1_corr)
+            area = w * h
+            # Normalizar etiqueta a nombre visible (evitar mostrar números)
+            label_disp = None
+            try:
+                if isinstance(label, str) and label.strip().isdigit():
+                    label_disp = LABELS.get(int(label.strip()), label)
+                elif isinstance(label, (int, float)):
+                    label_disp = LABELS.get(int(label), str(label))
+                elif isinstance(label, str):
+                    label_disp = label
+            except Exception:
+                label_disp = str(label)
+            prepared.append((area, (x1_corr, y1_corr, w, h), label_disp or str(label), conf))
+
+        # Ordenar por área ascendente: cajas más pequeñas arriba (mayor Z)
+        prepared.sort(key=lambda t: t[0])
+        for idx, (area, geom, label_disp, conf) in enumerate(prepared):
+            box = DetectionBox(geom, label_disp, conf, view=self)
+            # Prioriza bbox pequeña: menor área -> mayor Z
+            z = 1e9 / max(1.0, area)
+            box.setZValue(z)
             self.scene.addItem(box)
             self.boxes.append(box)
+
 
         self.update_status_wait(DetectionStatus.DETECTED.value)
         if detecciones:
             self._det_events += 1
             self._check_limit_and_lock_if_needed()
+            # Tras la primera detección, deshabilitar botón de modo (estilo disabled)
+            self._update_mode_button_ui()
 
     # ---------- manejo de errores LIVE ----------
     @pyqtSlot(str)               # CAMBIO
     def _on_live_error(self, message: str):
+        """Muestra un aviso cuando el hilo LIVE reporta errores de detección."""
         QMessageBox.warning(self, "Error en detección", message)
         self.update_status_special(DetectionStatus.DETECTION_ERROR.value)  # CAMBIO
 
     # ---------- estados temporizados ----------
     def update_status_wait(self, status, wait_time=None):
+        """Establece un estado temporal y lo restaura tras un retardo configurable."""
         if status in (DetectionStatus.DETECTED.value, DetectionStatus.NO_REGIONS.value, DetectionStatus.AUDIT_CAPTURED.value):
-            wait_time = 2000; self.flash_border()
+            wait_time = 2000
+            # Throttle border flash to avoid UI jank in LIVE
+            now_ms = time.perf_counter() * 1000.0
+            if (now_ms - self._last_flash_ms) >= self._flash_min_interval_ms:
+                self.flash_border()
+                self._last_flash_ms = now_ms
         else:
             wait_time = 1000 if wait_time is None else wait_time
         self.update_status(status)
@@ -836,6 +1001,9 @@ class OverlayGraphicsView(QGraphicsView):
             DetectionStatus.REPORT_ERROR.value             # CAMBIO
         ) else 2000) if delay is None else delay
         self.update_status(text)
+        # Activar feedback visual también cuando el informe está disponible
+        if text == DetectionStatus.REPORT_AVAILABLE.value:
+            self.flash_border()
         QTimer.singleShot(
             delay,
             lambda: self.update_status(
@@ -846,6 +1014,7 @@ class OverlayGraphicsView(QGraphicsView):
 
     # ---------- parada limpia / cierre ----------
     def _ensure_threads_stopped(self):
+        """Detiene limpiamente los hilos de LIVE, AUDIT y REPORT al cerrar."""
         lt = getattr(self, "live_thread", None)
         if lt:
             try: lt.pause(); lt.request_stop(); lt.wait(60000)
@@ -878,6 +1047,7 @@ class OverlayGraphicsView(QGraphicsView):
         self._report_thread = None
 
     def handle_close(self):
+        """Gestiona el cierre de la app respetando informes en curso."""
         if self._report_thread and self._report_thread.isRunning():
             r = QMessageBox.question(
                 self, "Informe en curso",
@@ -894,6 +1064,7 @@ class OverlayGraphicsView(QGraphicsView):
         QApplication.quit()
 
     def closeEvent(self, event):
+        """Hook de cierre de ventana: asegura parada de hilos y cierra."""
         self.hide()
         if self._report_thread and self._report_thread.isRunning():
             QMessageBox.information(self, "Informe en curso", "No se puede cerrar mientras se genera el informe. Usa el botón 'Cerrar' si quieres forzar.")
@@ -903,6 +1074,7 @@ class OverlayGraphicsView(QGraphicsView):
 
     # ---------- límite ----------
     def _check_limit_and_lock_if_needed(self):
+        """Comprueba si se alcanzó el límite de eventos y bloquea controles."""
         if self._limit_reached:
             return
         if max(self._det_events, self._cap_events) >= MAX_DETECTIONS:

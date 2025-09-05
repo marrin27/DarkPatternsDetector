@@ -1,3 +1,9 @@
+"""Modelo multimodal (visión + texto) para clasificación de regiones (ROIs).
+
+Contiene una rama visual basada en EfficientNet‑B0 y una rama textual basada en
+modelos tipo BERT mediante ``transformers``. La cabeza multimodal fusiona ambas
+representaciones para producir logits de clase por ROI.
+"""
 # model.py
 # -*- coding: utf-8 -*-
 from __future__ import annotations
@@ -93,16 +99,23 @@ class MultimodalFasterRCNN_EfficientB0(nn.Module):
 
     @torch.no_grad()
     def forward(self, images):
+        """Pasa imágenes completas por el detector (si fue inicializado).
+
+        Args:
+            images: lista de tensores imagen para Faster R‑CNN.
+        """
         if self.detector is None:
             raise RuntimeError("Detector no inicializado. Use --init-detector si lo necesita.")
         return self.detector(images)
 
     def _encode_crops(self, crops_tensor: torch.Tensor) -> torch.Tensor:
+        """Extrae características visuales 1280‑D a partir de recortes 224x224."""
         feats = self.vision_encoder(crops_tensor)                 # [B, 1280, h', w']
         pooled = F.adaptive_avg_pool2d(feats, (1, 1)).flatten(1)  # [B, 1280]
         return self.visual_dropout(pooled)
 
     def _encode_texts(self, texts: list, device: torch.device) -> torch.Tensor:
+        """Tokeniza y codifica textos con el modelo de lenguaje (p. ej. BERT)."""
         enc = self.tokenizer(texts, padding=True, truncation=True,
                              max_length=self.max_len, return_tensors="pt").to(device)
         # CLS / <s> en posición 0 para BERT/Roberta/XLM-R
@@ -110,6 +123,16 @@ class MultimodalFasterRCNN_EfficientB0(nn.Module):
         return self.text_dropout(text_feats)
 
     def mm_infer(self, crops, texts: list, device: torch.device) -> torch.Tensor:
+        """Inferencia multimodal sobre una lista de recortes + textos OCR.
+
+        Args:
+            crops: lista o tensor de imágenes ROI [B,3,224,224].
+            texts: lista de cadenas OCR por ROI.
+            device: dispositivo de inferencia.
+
+        Returns:
+            torch.Tensor: logits de tamaño ``[B, num_classes]``.
+        """
         if isinstance(crops, list):
             crops = torch.stack(crops, dim=0)
         crops = crops.to(device)
