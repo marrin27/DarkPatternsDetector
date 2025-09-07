@@ -35,7 +35,6 @@ def resource_path(rel: str) -> str:
     return str(base / rel)
 # --- fin bloque ---
 
-
 def main():
     """Punto de entrada de la aplicación (configura Tesseract y lanza la UI)."""
     app = QApplication(sys.argv)

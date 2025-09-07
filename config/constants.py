@@ -1,90 +1,165 @@
-# constants.py — Config central de ClarusDP
+"""
+constants.py
+--------------------------------
+Archivo centralizado de configuración y constantes globales
+para todo el proyecto de detección multimodal de dark patterns.
+
+Evita duplicación y hardcoding de valores en distintos módulos.
+"""
+
+import os
+import torch
+from enum import Enum
 from PyQt6.QtGui import QColor
 
 # ============================================================
-# DISPOSITIVO / MODELO
+# CONFIGURACIÓN DE ENTORNO
 # ============================================================
-DEVICE = None  # se resuelve dinámicamente en los hilos
+# Evita carga de backends innecesarios de Transformers
+os.environ["TRANSFORMERS_NO_TF"] = "1"
+os.environ["TRANSFORMERS_NO_FLAX"] = "1"
+os.environ["TOKENIZERS_PARALLELISM"] = "false"
 
-# Etiquetas (rellenar desde tu training)
+# Dispositivo de ejecución
+DEVICE: torch.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+# ============================================================
+# DETECCIÓN Y CLASIFICACIÓN
+# ============================================================
+# Umbral mínimo de confianza para aceptar una detección
+CONFIDENCE_THRESHOLD: float = 0.0
+NMS_IOU: float = 0.50
+
+# Etiquetas de clases de dark patterns
 LABELS = {
-    # 0: "Pop-up",
-    # 5: "Oferta deceptiva",
-    # ...
+    0: "Intrusive pop-ups",  1: "Trick wording",        2: "Visual interference",
+    3: "Preselection",       4: "Fake Urgency",         5: "Deceptive offer",
+    6: "Obstruction",        7: "Fake social proof",    8: "Confirmshaming",
+    9: "Forced Action",      10: "Forced Continuity",   11: "Hidden Information",
+    12: "Hidden costs",      13: "Disguised ads",       14: "Comparison prevention"
 }
 
-# Umbral de confianza final (fusión multimodal + visual). 
-# CAMBIO: sin restricción por score → 0.0 (se deja a NMS y al límite de ROIs).
-CONFIDENCE_THRESHOLD: float = 0.0  # CAMBIO
+# Descripciones breves de las etiquetas
+LABEL_DESCRIPTIONS = {
+    0:  "Ventanas emergentes que interrumpen y fuerzan acción inmediata.",
+    1:  "Texto diseñado para confundir y guiarte a una elección no deseada.",
+    2:  "Elementos visuales que distraen o bloquean la opción que buscas.",
+    3:  "Opción marcada por defecto para influir en tu decisión.",
+    4:  "Mensajes falsos de urgencia para presionarte a actuar rápido.",
+    5:  "Oferta engañosa que oculta condiciones o limita la información.",
+    6:  "Barreras para dificultar abandonar un proceso o página.",
+    7:  "Pruebas sociales inventadas o infladas para manipular confianza.",
+    8:  "Mensajes que generan culpa por rechazar la propuesta.",
+    9:  "Pasos forzados que no aportan valor para continuar.",
+    10: "Trabas para cancelar un servicio o suscripción.",
+    11: "Datos clave escondidos o poco visibles.",
+    12: "Costos adicionales ocultos hasta el último paso.",
+    13: "Publicidad disfrazada de contenido legítimo.",
+    14: "Bloqueos que impiden comparar productos o precios."
+}
 
 # ============================================================
-# OCR (Tesseract)
+# ESTADOS Y MODOS
 # ============================================================
-# Idiomas preferidos; el runtime elige los disponibles (eng si no)
+class DetectionStatus(Enum):
+    """Estados de la interfaz y del pipeline de detección/informe."""
+    THINKING          = "🧠 Pensando..."
+    PAUSED            = "🛑 Pausado"
+    NO_REGIONS        = "🚫 No se encontraron regiones"
+    DETECTED          = "✅ Regiones encontradas"
+    REPORT_GENERATING = "📄 Generando informe..."
+    REPORT_READY      = "✅ Informe generado"
+    REPORT_CANCELLED  = "❌ Generación cancelada"
+    REPORT_ERROR      = "❌ Error en informe"
+    AUDIT_CAPTURED    = "✅ Captura realizada"
+    AUDIT_WAITING     = "⏳ Esperando captura"
+    REPORT_AVAILABLE  = "📄 Informe disponible"
+    LIMIT_REACHED     = "🚫 Límite alcanzado."
+    CLOSING           = "🔚 Cerrando..."
+    AUDIT_PENDING     = "🕒 Procesando..."
+    AUDIT_ERROR       = "❌ Error en captura"
+    DETECTION_ERROR   = "❌ Error en detección"
+
+class DetectionMode(Enum):
+    """Modos de funcionamiento de la aplicación.
+
+    - ``LIVE``: vigilancia continua con detección en tiempo real.
+    - ``AUDIT``: capturas bajo demanda con procesamiento en cola.
+    """
+    LIVE  = "Modo Vigilancia"
+    AUDIT = "Modo Auditoría"
+
+# ============================================================
+# PARÁMETROS DE DETECCIÓN Y OCR
+# ============================================================
+
+# Número máximo de detecciones por ejecución (LIVE/AUDIT)
+MAX_DETECTIONS: int = 100  # ← RESTAURADO
+
+# Escalado previo a la detección
+DOWNSCALE_FOR_DETECT: float = 0.9  # escala para detección (0.1 - 1.0]
+
+# Tiempo máximo de OCR por región (s)
+TESSERACT_TIMEOUT_PER_ROI: float = 10
+
+# Idiomas y parámetros de Tesseract OCR
+# Usa múltiples idiomas combinados para webs en español e inglés
 TESSERACT_LANGS: str = "eng+spa"
-TESSERACT_OEM: int = 3   # LSTM
-TESSERACT_PSM: int = 6   # bloque único de texto
+TESSERACT_OEM: int = 3   # 3 = Default
+TESSERACT_PSM: int = 6   # 6 = Bloque de texto uniforme
+
+# Depuración: imprimir resultados de OCR y configuración de Tesseract en consola
 DEBUG_OCR_PRINTS: bool = True
 
-# CAMBIO: únicas restricciones OCR solicitadas:
-TESSERACT_TIMEOUT_PER_ROI: float = 10.0  # (s) Máximo por ROI
-MAX_TEXT_CHARS_PER_ROI: int = 512        # (chars) Máximo por ROI (entrada y logs)
-LOG_MAX_CHARS: int = 512                 # truncado de log por ROI
-
-# CAMBIO: sin restricciones por tamaño → no se salta por min-dim y no se capa por lado largo
-OCR_SKIP_MIN_DIM: int = 0                # CAMBIO: desactivado (no saltar por tamaño)
-OCR_UPSCALE_MIN_DIM: int = 96            # Upscale útil (no es restricción, es mejora)
-OCR_DPI: int = 300
-MAX_OCR_LONG_SIDE = None                 # CAMBIO: desactivado (no cap del lado largo)
-OCR_MAX_ATTEMPTS: int = 2                # intentos de preproc (live); audit = 1 intento
+# Ajustes básicos de OCR (se mantienen solo los no-restrictivos)
+OCR_DPI: int = 400                 # DPI eficaz para Tesseract
 
 # ============================================================
-# Propuestas por texto (OCR en pantalla completa)
+# NMS y Fusión de puntuaciones
 # ============================================================
-# CAMBIO: ya no se espacian “cada N frames”; el código ahora las ejecuta siempre.
-TEXT_PROPOSALS_EVERY_N_FRAMES: int = 1   # valor irrelevante tras el cambio
-TEXT_MIN_CONF: int = 40
-TEXT_CLUSTER_EPS_PX: int = 40
+# Soft-NMS removed; use hard NMS always
 
-# ============================================================
-# NMS y fusión
-# ============================================================
-USE_SOFT_NMS: bool = True
-SOFT_NMS_SIGMA: float = 0.50
-ALLOW_NO_TEXT: bool = True               # CAMBIO: no exigir texto para no filtrar
+# Permitir o no ROIs sin texto (por defecto, exige texto)
+ALLOW_NO_TEXT: bool = False
+
+# Fusión final de scores: multimodal vs pistas visuales
 MM_SCORE_WEIGHT: float = 1.0
 VISUAL_CUES_WEIGHT: float = 0.0
-NMS_IOU: float = 0.5
+MAX_TEXT_CHARS_PER_ROI = 512   
+# CAMBIO
+
 
 # ============================================================
-# LÍMITES DE CANTIDAD
-# ============================================================
-# CAMBIO: única restricción en conteo: máx. 50 ROIs por detección
-MAX_ROIS_PER_FRAME: int = 50             # CAMBIO
-
-# ============================================================
-# PIPELINE / UI
+# PIPELINE PARALELO
 # ============================================================
 QUEUE_SIZE: int = 2
-CAPTURE_WAIT: float = 0.001
+CAPTURE_WAIT: float = 0.001  # pausa mínima si la cola está llena
+
+# Tamaño base para redimensionar recortes de imagen (ROI)
 IMAGE_CROP_SIZE: int = 224
 
-# Colores UI
+# ============================================================
+# INTERFAZ GRÁFICA - COLORES Y ESTILOS
+# ============================================================
+# Paleta principal
 PRIMARY_COLOR      = QColor(34, 113, 179, 200)
 PRIMARY_COLOR_H    = QColor(34, 113, 179, 230)
 SECONDARY_COLOR    = QColor(255, 193, 7, 255)  # ámbar
 HOVER_COLOR        = SECONDARY_COLOR
 BOX_BG_COLOR       = QColor(255, 193, 7, 60)
 
+# Menú y bordes
 MENU_COLOR         = PRIMARY_COLOR
 MENU_COLOR_HOVER   = PRIMARY_COLOR_H
 BORDER_COLOR       = SECONDARY_COLOR
 BORDER_WIDTH       = 4
 
+# Botones y menú
 BUTTON_ICON_SIZE   = 24
 MENU_WIDTH         = 515
 MENU_HEIGHT        = 32
 
+# Tooltips
 TOOLTIP_BG_COLOR   = "rgba(30,30,35,0.96)"
 TOOLTIP_FG_COLOR   = "#FFFFFF"
 TOOLTIP_BORDER     = SECONDARY_COLOR
@@ -93,6 +168,7 @@ TOOLTIP_PAD_PX     = 6
 TOOLTIP_RADIUS     = 6
 
 def global_stylesheet() -> str:
+    """Hoja de estilos global para tooltips (QToolTip)."""
     return f"""
     QToolTip {{
         color: {TOOLTIP_FG_COLOR};
@@ -105,9 +181,25 @@ def global_stylesheet() -> str:
     }}
     """
 
-# Tipos utilitarios
+# ============================================================
+# TIPOS DE DATOS
+# ============================================================
 from typing import Tuple
 from PIL import Image
 BBox = Tuple[int, int, int, int]
 Detection = Tuple[BBox, str, float, str]        # ((x1,y1,x2,y2), label, score, text)
 InformeItem = Tuple[Image.Image, list[Detection]]
+
+_IMAGE_EMBED_FORMAT = "PNG"    # PNG RGB plano → evita “negativo”
+_PNG_COMPRESS_LEVEL = 6
+
+_GRID_STEP_PX_BASE  = 100
+_GRID_COLOR         = (210, 210, 210)
+_GRID_LABEL_COLOR   = (60, 60, 60)
+
+_ID_MIN_SIZE        = 16
+_ID_SCALE           = 0.032
+_ID_PAD             = 4
+
+_ROW_LINE_H         = 5.2
+_LANDSCAPE_RATIO    = 1.35   # si W/H > umbral → página apaisada

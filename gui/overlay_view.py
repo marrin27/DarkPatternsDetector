@@ -598,8 +598,9 @@ class OverlayGraphicsView(QGraphicsView):
         try:
             with mss.mss() as sct:
                 raw = sct.grab(sct.monitors[1])   # BGRA
-            bgra  = np.array(raw)
-            rgb   = bgra[..., :3][:, :, ::-1]     # BGRA→RGB
+            bgra = np.array(raw, dtype=np.uint8)      # frame en BGRA
+            bgr  = bgra[:, :, :3]     # descartamos alfa
+            rgb  = bgr[:, :, ::-1]
             pil_img = Image.fromarray(rgb, mode="RGB")
 
             self.audit_captures.append(pil_img)

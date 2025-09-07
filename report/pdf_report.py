@@ -40,17 +40,7 @@ except Exception:
 #   ⚠️ Eliminado INTENT_BY_ID: ya no se usa en el informe.
 #   Se hace robusto el import para distintos layouts de paquete.
 # ──────────────────────────────────────────────────────────────────────────────
-try:
-    # utils/ está dentro del paquete → subir un nivel
-    from config.constants import LABELS, LABEL_DESCRIPTIONS  # type: ignore
-except Exception:
-    try:
-        # Alternativa: import absoluto si el paquete raíz está en PYTHONPATH
-        from config.constants import LABELS, LABEL_DESCRIPTIONS  # type: ignore
-    except Exception:
-        # Último recurso: valores mínimos por defecto
-        LABELS = {0: "Unknown"}
-        LABEL_DESCRIPTIONS = {0: "Sin descripción disponible."}
+from config.constants import LABELS, LABEL_DESCRIPTIONS  # type: ignore
 
 
 
@@ -528,7 +518,8 @@ def _add_capture_detail_page(
         _safe_cell(pdf, col_w[1], row_h, pdf.S(coords), border=1)
 
         pdf.set_xy(x_start + col_w[0] + col_w[1], y_start)
-        _safe_cell(pdf, col_w[2], row_h, pdf.S(f"{float(score):.2f}"), border=1, align="C")
+        # Mostrar confianza en porcentaje
+        _safe_cell(pdf, col_w[2], row_h, pdf.S(f"{(100.0*float(score)):.0f}%"), border=1, align="C")
 
         pdf.set_xy(x_start + col_w[0] + col_w[1] + col_w[2], y_start)
         _safe_cell(pdf, col_w[3], row_h, pdf.S(label), border=1)
