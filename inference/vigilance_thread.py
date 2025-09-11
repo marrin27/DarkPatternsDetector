@@ -1,15 +1,26 @@
+# vigilance_thread.py
+# -*- coding: utf-8 -*-
 """
-vigilance_thread.py — LIVE con OCR por pytesseract, propuestas basadas en texto,
-fusión multimodal+visuales y Soft-NMS.
+LIVE con OCR por pytesseract, fusión multimodal y Soft-NMS.
 
-(Se mantienen tus funcionalidades. Solo se añaden:)
-- Filtro por confianza mínima 0.80                                    # CAMBIO
-- Filtro de texto (≥2 alfanuméricos) salvo ALLOW_NO_TEXT               # CAMBIO
-- Normalización de umbral si llega en porcentaje                       # CAMBIO
+NOVEDADES (filtro OCR más riguroso, simple y efectivo):
+- Normalización y limpieza del texto OCR por ROI (Unicode NFC, espacios, recortes).
+- Filtros heurísticos rápidos:
+    * Mínimo de alfanuméricos (por defecto ≥3).
+    * Proporción mínima de alfanuméricos (valid_ratio) y máxima de símbolos.
+    * Bloqueo de repeticiones absurdas (p.ej. 'aaaaaa', '!!!!!!!').
+    * Longitud mínima (tras limpiar) y recorte máximo.
+    * (Opcional) Chequeo léxico simple con palabras frecuentes (desactivado por defecto).
+- Señales y métricas se mantienen; integración no intrusiva.
+- Sigue respetando ALLOW_NO_TEXT: si está activo, no se descarta por texto vacío.
+
+Mantiene:
+- Filtro por confianza mínima CONFIDENCE_THRESHOLD (normalizado si llega en %).
+- Límite de ROIs por frame y NMS final.
 """
 
 from __future__ import annotations
-import threading, time, os, re  # CAMBIO: re para el filtro OCR
+import threading, time, re, unicodedata
 from typing import List, Tuple, Optional
 
 import cv2
@@ -19,21 +30,23 @@ import mss
 from PIL import Image
 from PyQt6.QtCore import QThread, pyqtSignal, pyqtSlot
 import pytesseract
+
 from config.ocr_setup import configure_tesseract, build_tessdata_config
+from utils.perf import perf_enabled, ResourceMonitor, PerfLogger
 
 # =========================
-# Carga directa de constants
+# Carga de constants
 # =========================
 from config import constants as C
 
 DEVICE                    = C.DEVICE
 CONFIDENCE_THRESHOLD      = C.CONFIDENCE_THRESHOLD
-# CAMBIO: normaliza si viene en % (80 → 0.8)
+# Normaliza si viene en % (80 → 0.8)
 if CONFIDENCE_THRESHOLD > 1.0:
     CONFIDENCE_THRESHOLD /= 100.0
 
 LABELS                    = C.LABELS
-ALLOW_NO_TEXT             = bool(C.ALLOW_NO_TEXT)  # CAMBIO
+ALLOW_NO_TEXT             = bool(getattr(C, "ALLOW_NO_TEXT", False))
 TESSERACT_TIMEOUT_PER_ROI = C.TESSERACT_TIMEOUT_PER_ROI
 DOWNSCALE_FOR_DETECT      = C.DOWNSCALE_FOR_DETECT
 NMS_IOU                   = C.NMS_IOU
@@ -43,23 +56,33 @@ TESSERACT_OEM             = C.TESSERACT_OEM
 TESSERACT_PSM             = C.TESSERACT_PSM
 OCR_DPI                   = C.OCR_DPI
 
-# Opcionales con valores mínimos por si no estuvieran
-try:
-    OCR_UPSCALE_MIN_DIM = int(C.OCR_UPSCALE_MIN_DIM)
-except Exception:
-    OCR_UPSCALE_MIN_DIM = 96
-try:
-    MAX_TEXT_CHARS_PER_ROI = int(C.MAX_TEXT_CHARS_PER_ROI)
-except Exception:
-    MAX_TEXT_CHARS_PER_ROI = 512
-try:
-    DEBUG_OCR_PRINTS = bool(C.DEBUG_OCR_PRINTS)
-except Exception:
-    DEBUG_OCR_PRINTS = True
-try:
-    MAX_ROIS_PER_FRAME = int(C.MAX_DETECTIONS)
-except Exception:
-    MAX_ROIS_PER_FRAME = 50
+# -------------------------
+# Umbrales de limpieza OCR
+# -------------------------
+# Si existen en constants.py, se toman de allí; si no, se usan valores razonables por defecto.
+OCR_MIN_ALNUM            = int(getattr(C, "OCR_MIN_ALNUM", 3))          # mínimo de [A-Za-z0-9]
+OCR_MIN_VALID_RATIO      = float(getattr(C, "OCR_MIN_VALID_RATIO", 0.40))# alnum / len
+OCR_MAX_SYMBOL_RATIO     = float(getattr(C, "OCR_MAX_SYMBOL_RATIO", 0.50))# símbolos / len
+OCR_MIN_LEN              = int(getattr(C, "OCR_MIN_LEN", 2))             # longitud mínima tras limpiar
+OCR_MAX_CHARS            = int(getattr(C, "MAX_TEXT_CHARS_PER_ROI", 512))
+OCR_UPSCALE_MIN_DIM      = int(getattr(C, "OCR_UPSCALE_MIN_DIM", 96))
+DEBUG_OCR_PRINTS         = bool(getattr(C, "DEBUG_OCR_PRINTS", True))
+MAX_ROIS_PER_FRAME       = int(getattr(C, "MAX_DETECTIONS", 50))
+
+# Chequeo léxico opcional: si se activa, requerirá coincidir con al menos una palabra común
+SIMPLE_LEXICON_CHECK     = bool(getattr(C, "SIMPLE_LEXICON_CHECK", False))
+COMMON_WORDS = {
+    # español muy frecuentes
+    "de","la","que","el","en","y","a","los","del","se","las","por","un","para","con","no",
+    "una","su","al","lo","como","más","pero","sus","le","ya","o","este","sí","porque","esta",
+    "entre","cuando","muy","sin","sobre","también","me","hasta","hay","donde","quien","desde",
+    "todo","nos","durante","todos","uno","les","ni","contra","otros","ese","eso","ante","ellos",
+    "e","esto","mí","antes","algunos","qué","unos","yo","otro","otras","otra","él","tanto",
+    # inglés básicos
+    "the","be","to","of","and","a","in","that","have","i","it","for","not","on","with","he","as",
+    "you","do","at","this","but","his","by","from","they","we","say","her","she","or","an","will",
+    "my","one","all","would","there","their"
+}
 
 # =========================
 # Geometría / NMS
@@ -94,7 +117,7 @@ def _tess_config_str(psm: int) -> str:
     return f"-l {TESSERACT_LANGS} --oem {int(TESSERACT_OEM)} --psm {int(psm)} --dpi {int(OCR_DPI)} {build_tessdata_config()}"
 
 def run_ocr_pytesseract2(roi_rgb: np.ndarray, dyn_psm: int) -> str:
-    """OCR por ROI con timeout. Sin cap de lado largo."""
+    """OCR por ROI con timeout. Reescala si es pequeño."""
     if roi_rgb.ndim == 3:
         gray = cv2.cvtColor(roi_rgb, cv2.COLOR_RGB2GRAY)
     else:
@@ -112,6 +135,72 @@ def run_ocr_pytesseract2(roi_rgb: np.ndarray, dyn_psm: int) -> str:
     except Exception:
         return ""
 
+# -------------------------
+# Limpieza + validación OCR
+# -------------------------
+_re_alnum   = re.compile(r"[A-Za-z0-9]")
+_re_symbol  = re.compile(r"[^A-Za-z0-9\s]")
+_re_repeat  = re.compile(r"^(.)\1{3,}$")         # 'aaaa', '!!!!!', '____'
+_re_spaces  = re.compile(r"\s+")
+
+def _normalize_unicode_spaces(text: str) -> str:
+    # Normaliza Unicode a NFC y colapsa espacios
+    text = unicodedata.normalize("NFC", text or "")
+    text = text.replace("\x0c", "")
+    text = _re_spaces.sub(" ", text).strip()
+    return text
+
+def _lexicon_ok(tokens: List[str]) -> bool:
+    # ¿Algún token "normal" coincide con palabras comunes? (opcional)
+    for tok in tokens:
+        low = tok.lower()
+        if low in COMMON_WORDS:
+            return True
+    return False
+
+def clean_ocr_text(text: str) -> tuple[str, bool, dict]:
+    """
+    Devuelve: (texto_limpio, es_valido, métricas)
+    Reglas:
+      - Longitud mínima OCR_MIN_LEN
+      - alnum >= OCR_MIN_ALNUM
+      - valid_ratio >= OCR_MIN_VALID_RATIO
+      - symbol_ratio <= OCR_MAX_SYMBOL_RATIO
+      - sin repeticiones absurdas
+      - (opcional) lexicon_ok si SIMPLE_LEXICON_CHECK
+    """
+    t = _normalize_unicode_spaces(text)
+    L = len(t)
+    if L > OCR_MAX_CHARS:
+        t = t[:OCR_MAX_CHARS]
+        L = len(t)
+
+    # Métricas básicas
+    alnum = len(_re_alnum.findall(t))
+    sym   = len(_re_symbol.findall(t))
+    valid_ratio  = (alnum / L) if L > 0 else 0.0
+    symbol_ratio = (sym   / L) if L > 0 else 1.0
+
+    # Tokens "palabras" para chequeo opcional
+    tokens = [w for w in re.split(r"[^\w]+", t) if w]
+
+    # Criterios
+    if L < OCR_MIN_LEN:
+        return t, False, {"reason": "too_short", "len": L, "alnum": alnum}
+    if _re_repeat.match(t):
+        return t, False, {"reason": "repeated_char", "len": L}
+    if alnum < OCR_MIN_ALNUM:
+        return t, False, {"reason": "few_alnum", "alnum": alnum}
+    if valid_ratio < OCR_MIN_VALID_RATIO:
+        return t, False, {"reason": "low_valid_ratio", "ratio": valid_ratio}
+    if symbol_ratio > OCR_MAX_SYMBOL_RATIO:
+        return t, False, {"reason": "high_symbol_ratio", "ratio": symbol_ratio}
+    if SIMPLE_LEXICON_CHECK and not _lexicon_ok(tokens):
+        # Solo si se activa explícitamente
+        return t, False, {"reason": "lexicon_fail", "tokens": tokens[:6]}
+
+    return t, True, {"len": L, "alnum": alnum, "valid_ratio": valid_ratio, "symbol_ratio": symbol_ratio}
+
 # =========================
 # Hilo principal
 # =========================
@@ -126,6 +215,7 @@ class VigilanceThread(QThread):
         self._interval_ms = int(interval_ms)
         self._stop = False
         self._run_flag = False
+        self._perf = perf_enabled()
         self._wake = threading.Event()
         self._sct: Optional[mss.mss] = None
         self._use_amp = torch.cuda.is_available() and (str(DEVICE).startswith("cuda"))
@@ -224,20 +314,19 @@ class VigilanceThread(QThread):
         return rgb[y1:y2, x1:x2, :]
 
     def _ocr_rois(self, rgb: np.ndarray, rois: List[Tuple[int,int,int,int]]) -> List[str]:
-        """OCR por ROI — timeout y truncado a 512 chars. Sin 'skip' por tamaño."""
+        """OCR por ROI — timeout y truncado a OCR_MAX_CHARS. Sin 'skip' por tamaño."""
         texts=[]
         for i, box in enumerate(rois):
             roi = self._crop(rgb, box)
             h,w = roi.shape[:2] if roi.size else (0,0)
             dyn_psm = 7 if min(h,w) < (int(OCR_UPSCALE_MIN_DIM)+20) else int(TESSERACT_PSM)
             txt = run_ocr_pytesseract2(roi, dyn_psm)
-            txt = (txt or "").strip()
-            if len(txt) > int(MAX_TEXT_CHARS_PER_ROI):
-                txt = txt[:int(MAX_TEXT_CHARS_PER_ROI)]
+            if len(txt) > OCR_MAX_CHARS:
+                txt = txt[:OCR_MAX_CHARS]
             if DEBUG_OCR_PRINTS:
                 tlog = (txt[:120] + "…") if len(txt) > 120 else txt
                 print(f"[ocr/live] roi#{i} {w}x{h} -> {repr(tlog)}")
-            texts.append(txt)
+            texts.append(txt or "")
         return texts
 
     def _classify(self, crops: List[torch.Tensor], texts: List[str]):
@@ -258,56 +347,171 @@ class VigilanceThread(QThread):
         return cls, sc
 
     def _run_once(self):
-        # 0) Captura
-        pil, rgb = self._grab_screen()
+        # Métricas y tiempos por etapa (opcional)
+        mon = ResourceMonitor(device=str(DEVICE)) if self._perf else None
+        if mon is not None:
+            mon.start()
+        t_all = time.perf_counter()
 
-        # 1) ROIs
+        # 0) Captura
+        t0 = time.perf_counter()
+        pil, rgb = self._grab_screen()
+        t_cap = (time.perf_counter() - t0) * 1000.0
+
+        # 1) Detección y propuestas
+        t1 = time.perf_counter()
         det  = self._detect(pil)
         rois = self._collect_rois(rgb, det)
-        if DEBUG_OCR_PRINTS: print(f"[live] propuestas total={len(rois)}")
+        t_detect = (time.perf_counter() - t1) * 1000.0
+        if DEBUG_OCR_PRINTS:
+            print(f"[live] propuestas total={len(rois)}")
         if not rois:
-            self.result_ready.emit({'result': (pil, [])})
+            elapsed_ms = (time.perf_counter() - t_all) * 1000.0
+            if self._perf:
+                data = {
+                    'elapsed_ms': round(elapsed_ms, 3),
+                    'steps_ms': {
+                        'capture': round(t_cap, 3),
+                        'detect_collect': round(t_detect, 3),
+                    },
+                    'counts': {
+                        'rois_total': 0,
+                        'text_kept': 0,
+                        'final': 0,
+                    },
+                }
+                if mon is not None:
+                    mon.stop(); data['resources'] = mon.summary()
+                PerfLogger.log_event('live_iteration', data, extra={'mode': 'LIVE', 'empty': True})
+            self.result_ready.emit({'result': (pil, []), 'elapsed': int(elapsed_ms)})
             return
 
         # 2) OCR
-        texts = self._ocr_rois(rgb, rois)
+        t2 = time.perf_counter()
+        texts_raw = self._ocr_rois(rgb, rois)
+        t_ocr = (time.perf_counter() - t2) * 1000.0
 
-        # 3) Filtro por texto ≥2 alfanuméricos (salvo ALLOW_NO_TEXT)         # CAMBIO
-        keep = []
-        for i, t in enumerate(texts):
+        # 3) LIMPIEZA + FILTRO de texto (más riguroso)
+        t3 = time.perf_counter()
+        keep_idx, texts_clean = [], []
+        text_reasons = []
+        for i, t in enumerate(texts_raw):
             if ALLOW_NO_TEXT:
-                keep.append(i)
+                # Si se permite sin texto, no descartamos por vacío (aun así limpiamos)
+                t_clean, _, _ = clean_ocr_text(t)
+                keep_idx.append(i)
+                texts_clean.append(t_clean)
             else:
-                if len(re.findall(r"[A-Za-z0-9]", t or "")) >= 2:
-                    keep.append(i)
-        rois  = [rois[i]  for i in keep]
-        texts = [texts[i] for i in keep]
-        if not rois:
-            self.result_ready.emit({'result': (pil, [])})
+                t_clean, ok, info = clean_ocr_text(t)
+                if ok:
+                    keep_idx.append(i)
+                    texts_clean.append(t_clean)
+                else:
+                    text_reasons.append(info.get("reason", "unknown"))
+        rois_f  = [rois[i] for i in keep_idx]
+        texts_f = texts_clean
+        t_filter_text = (time.perf_counter() - t3) * 1000.0
+
+        if DEBUG_OCR_PRINTS and text_reasons:
+            # Muestra causas de descarte (agregado simple)
+            from collections import Counter
+            cnt = Counter(text_reasons)
+            print(f"[ocr/filter] descartes: {dict(cnt)}")
+
+        if not rois_f:
+            elapsed_ms = (time.perf_counter() - t_all) * 1000.0
+            if self._perf:
+                data = {
+                    'elapsed_ms': round(elapsed_ms, 3),
+                    'steps_ms': {
+                        'capture': round(t_cap, 3),
+                        'detect_collect': round(t_detect, 3),
+                        'ocr': round(t_ocr, 3),
+                        'text_filter': round(t_filter_text, 3),
+                    },
+                    'counts': {
+                        'rois_total': len(rois),
+                        'text_kept': 0,
+                        'final': 0,
+                    },
+                }
+                if mon is not None:
+                    mon.stop(); data['resources'] = mon.summary()
+                PerfLogger.log_event('live_iteration', data, extra={'mode': 'LIVE', 'empty': True})
+            self.result_ready.emit({'result': (pil, []), 'elapsed': int(elapsed_ms)})
             return
 
-        # 4) Clasificación multimodal
-        crops = [self._crop(rgb, b) for b in rois]
+        # 4) Clasificación multimodal (prep + infer)
+        t4 = time.perf_counter()
+        crops = [self._crop(rgb, b) for b in rois_f]
         crops = [self._to_tensor_224_from_rgb(c) for c in crops]
-        cls_ids, mm_scores = self._classify(crops, texts)
+        t_prep = (time.perf_counter() - t4) * 1000.0
+        t5 = time.perf_counter()
+        cls_ids, mm_scores = self._classify(crops, texts_f)
+        t_cls = (time.perf_counter() - t5) * 1000.0
 
-        # 5) Filtro por confianza + NMS final                               # CAMBIO
+        # 5) Filtro por confianza + NMS final
+        t6 = time.perf_counter()
         fused=[]
-        for box, cid, ms, t in zip(rois, cls_ids, mm_scores, texts):
+        for box, cid, ms, t in zip(rois_f, cls_ids, mm_scores, texts_f):
             if ms >= CONFIDENCE_THRESHOLD:
                 label = LABELS.get(int(cid), str(cid))
                 fused.append((box, label, float(ms), t))
-
         if not fused:
-            self.result_ready.emit({'result': (pil, [])})
+            elapsed_ms = (time.perf_counter() - t_all) * 1000.0
+            if self._perf:
+                data = {
+                    'elapsed_ms': round(elapsed_ms, 3),
+                    'steps_ms': {
+                        'capture': round(t_cap, 3),
+                        'detect_collect': round(t_detect, 3),
+                        'ocr': round(t_ocr, 3),
+                        'text_filter': round(t_filter_text, 3),
+                        'prep_crops': round(t_prep, 3),
+                        'classify': round(t_cls, 3),
+                    },
+                    'counts': {
+                        'rois_total': len(rois),
+                        'text_kept': len(rois_f),
+                        'final': 0,
+                    },
+                }
+                if mon is not None:
+                    mon.stop(); data['resources'] = mon.summary()
+                PerfLogger.log_event('live_iteration', data, extra={'mode': 'LIVE', 'empty': True})
+            self.result_ready.emit({'result': (pil, []), 'elapsed': int(elapsed_ms)})
             return
 
         pre_boxes  = [p[0] for p in fused]
         pre_scores = [p[2] for p in fused]
-        keep_idx = nms(pre_boxes, pre_scores, iou_thr=float(NMS_IOU))
-        final = [fused[i] for i in keep_idx]
+        keep_final = nms(pre_boxes, pre_scores, iou_thr=float(NMS_IOU))
+        final = [fused[i] for i in keep_final]
+        t_nms = (time.perf_counter() - t6) * 1000.0
 
-        self.result_ready.emit({'result': (pil, final)})
+        elapsed_ms = (time.perf_counter() - t_all) * 1000.0
+        if self._perf:
+            data = {
+                'elapsed_ms': round(elapsed_ms, 3),
+                'steps_ms': {
+                    'capture': round(t_cap, 3),
+                    'detect_collect': round(t_detect, 3),
+                    'ocr': round(t_ocr, 3),
+                    'text_filter': round(t_filter_text, 3),
+                    'prep_crops': round(t_prep, 3),
+                    'classify': round(t_cls, 3),
+                    'nms': round(t_nms, 3),
+                },
+                'counts': {
+                    'rois_total': len(rois),
+                    'text_kept': len(rois_f),
+                    'final': len(final),
+                },
+            }
+            if mon is not None:
+                mon.stop(); data['resources'] = mon.summary()
+            PerfLogger.log_event('live_iteration', data, extra={'mode': 'LIVE'})
+
+        self.result_ready.emit({'result': (pil, final), 'elapsed': int(elapsed_ms)})
 
     def run(self):
         try: torch.set_grad_enabled(False)

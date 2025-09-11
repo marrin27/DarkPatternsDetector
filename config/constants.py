@@ -24,6 +24,14 @@ os.environ["TOKENIZERS_PARALLELISM"] = "false"
 DEVICE: torch.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 # ============================================================
+# MÉTRICAS Y RENDIMIENTO (opcional)
+# ============================================================
+# Activa logging JSONL de tiempos/consumo (también se puede activar con env var DP_PERF=1)
+PERF_LOG: bool = True
+# Directorio de salida para logs de rendimiento
+PERF_DIR: str = "build/perf_logs"
+
+# ============================================================
 # DETECCIÓN Y CLASIFICACIÓN
 # ============================================================
 # Umbral mínimo de confianza para aceptar una detección
@@ -203,3 +211,32 @@ _ID_PAD             = 4
 
 _ROW_LINE_H         = 5.2
 _LANDSCAPE_RATIO    = 1.35   # si W/H > umbral → página apaisada
+
+# ============================================================
+# PARÁMETROS DE LIMPIEZA Y FILTRADO DE OCR
+# ============================================================
+
+# Número mínimo de caracteres alfanuméricos (A–Z, 0–9) requeridos
+OCR_MIN_ALNUM_CHARS: int = 3
+
+# Proporción mínima de caracteres válidos (alfanuméricos / longitud total)
+OCR_MIN_VALID_RATIO: float = 0.4
+
+# Umbral máximo de símbolos o caracteres raros permitidos (%, $, #, etc.)
+OCR_MAX_SYMBOL_RATIO: float = 0.5
+
+# Longitud mínima aceptable (tras limpiar espacios)
+OCR_MIN_LENGTH: int = 2
+
+# Longitud máxima aceptable (además del límite duro OCR_MAX_NEW_TOKENS)
+OCR_MAX_LENGTH: int = 512
+
+# Expresión regular para detectar repeticiones absurdas tipo "aaaaaa"
+OCR_REPEATED_PATTERN: str = r"^(.)\1{3,}$"
+
+# Diccionario simple de stopwords comunes (para validar texto OCR)
+OCR_COMMON_WORDS = {
+    "yes", "no", "free", "off", "buy", "sale", "click", "accept",
+    "cancel", "join", "sign", "subscribe", "shipping", "offer",
+    "deal", "discount", "limited", "only", "shop", "now"
+}

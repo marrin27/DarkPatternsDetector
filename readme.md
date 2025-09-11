@@ -76,6 +76,12 @@ La aplicación abrirá un overlay a pantalla completa con un menú superior.
 - “No hay informe disponible”: en LIVE, el informe se activa tras la primera detección con confianza ≥ `CONFIDENCE_THRESHOLD`. En AUDIT, se activa cuando no hay pendientes y ya hay resultados.
 - Rendimiento en LIVE: ajusta `DOWNSCALE_FOR_DETECT` y los umbrales en `constants.py`.
 
+## Métricas y evaluación de rendimiento
+- Activar logs: establece la variable de entorno `DP_PERF=1` o pon `PERF_LOG = True` en `config/constants.py`.
+- Qué se registra: tiempos por etapa (captura, detección, OCR, clasificación, NMS), número de ROIs, CPU% y RAM del proceso. Si hay GPU CUDA, además memoria GPU (pico y media).
+- Dónde se guardan: `build/perf_logs/perf_YYYYMMDD_HHMMSS.jsonl` (un evento por línea en formato JSON).
+- Resumen rápido: `python -m tools.perf_summary` mostrará medias/min/máx por tipo de evento.
+
 ## Créditos técnicos
 - Visión: EfficientNet‑B0 (torchvision) como encoder visual.
 - Texto: `transformers.AutoModel`/`AutoTokenizer` (BERT/mBERT/XLM‑R) para features textuales.

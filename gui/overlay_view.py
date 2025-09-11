@@ -16,6 +16,7 @@ import time
 import os
 import warnings
 import numpy as np
+from pathlib import Path
 
 from PyQt6.QtCore import (
     Qt, QTimer, QThread, QPointF, QRectF, QRect, QVariantAnimation,
@@ -38,6 +39,7 @@ from inference.vigilance_thread import VigilanceThread
 from .components import DetectionBox, DraggableMenu, CustomTooltip
 from report.report_thread import ReportThread
 from inference.audit_worker import AuditQueueWorker
+from utils.resources import resource_path as _res
 
 def _log(msg: str):
     print(f"[overlay] {msg}")
@@ -64,7 +66,20 @@ class OverlayGraphicsView(QGraphicsView):
         self.qta = qta
 
         self.device = DEVICE
-        self.checkpoint_path = "model.pth"
+        # Resolver checkpoint dentro de bundle (onefile) o carpeta.
+        # 1) Permitir override por variable de entorno DP_MODEL
+        import os as _os
+        _dp_model = _os.getenv("DP_MODEL", "").strip()
+        if _dp_model and Path(_dp_model).exists():
+            self.checkpoint_path = _dp_model
+        else:
+            # 2) Buscar en recursos del bundle (sys._MEIPASS)
+            cand = Path(_res("model.pth"))
+            if cand.exists():
+                self.checkpoint_path = str(cand)
+            else:
+                # 3) Fallback: raíz de proyecto / cwd
+                self.checkpoint_path = "model.pth"
 
         self.detection_mode  = DetectionMode.LIVE
         self.audit_captures  = []
