@@ -1,33 +1,24 @@
 # audit_worker.py
 # -*- coding: utf-8 -*-
 """
-AuditQueueWorker — Modo Auditoría
-----------------------------------
-Pipeline de inferencia y ROIs equivalente a vigilance_thread.py:
-detección → propuestas → OCR por ROI → limpieza/validación de texto →
-clasificación multimodal → filtro por confianza → NMS final.
+AuditQueueWorker — Modo Auditoría con fusión OCR↔visual (alineado con LIVE)
 
-NOVEDADES (filtrado OCR más riguroso, simple y efectivo):
-- Normalización Unicode (NFC), recorte de \x0c, colapso de espacios.
-- Reglas ligeras:
-    * Longitud mínima tras limpiar (OCR_MIN_LEN, por defecto 2).
-    * Mínimo de caracteres alfanuméricos (OCR_MIN_ALNUM, por defecto 3).
-    * Proporción mínima alfanuméricos (OCR_MIN_VALID_RATIO, por defecto 0.40).
-    * Proporción máxima de símbolos (OCR_MAX_SYMBOL_RATIO, por defecto 0.50).
-    * Bloqueo de repeticiones absurdas (p.ej. 'aaaaaa', '!!!!!!!').
-    * (opcional) Chequeo léxico simple con palabras frecuentes (SIMPLE_LEXICON_CHECK).
-- Umbrales configurables vía constants.py (con defaults si faltan).
-- Misma lógica que LIVE para mantener consistencia entre modos.
+NOVEDADES (versión final):
+- ✅ OCR full-frame por palabra (pytesseract.image_to_data) → palabras con bbox + conf.
+- ✅ Agrupación en líneas (texto-primero) → ROIs con texto garantizado.
+- ✅ Fusión con propuestas del detector visual: solo se mantienen las visuales que cubren palabras,
+     y su caja se "snapea" al hull de las palabras cubiertas.
+- ✅ Filtro duro de texto (ALLOW_NO_TEXT=False) con validación unificada (longitud, ratio alfanumérico, símbolos, etc.).
+- ✅ Clasificación multimodal por región (imagen recortada + texto concatenado).
+- ✅ NMS duro y límite de ROIs unificados con LIVE (constants.py).
 
-Mantiene:
-- Umbral de confianza normalizado (80 → 0.80 si llega en porcentaje).
-- NMS idéntico al de vigilancia.
-- Preparación de crops (resize a IMAGE_CROP_SIZE + /255).
+Salida: (pil_image, [ (bbox, label_str, score_float, text_str), ... ])
 """
 
 from __future__ import annotations
-import queue, threading, re, unicodedata
-from typing import List, Tuple, Optional
+import os, queue, threading, re, unicodedata
+from dataclasses import dataclass
+from typing import List, Tuple, Optional, Dict, Any
 
 import cv2
 import numpy as np
@@ -37,61 +28,53 @@ from PyQt6.QtCore import QObject, pyqtSignal, pyqtSlot
 import pytesseract
 
 # =========================
-# Carga de constants (seguros con fallback)
+# Carga de constants
 # =========================
 from config import constants as C
 
-DEVICE                    = getattr(C, "DEVICE", torch.device("cpu"))
-CONFIDENCE_THRESHOLD      = float(getattr(C, "CONFIDENCE_THRESHOLD", 0.80))
-if CONFIDENCE_THRESHOLD > 1.0:  # normaliza si viene en %
-    CONFIDENCE_THRESHOLD /= 100.0
+DEVICE                    = C.DEVICE
+LABELS                    = C.LABELS
+ALLOW_NO_TEXT             = C.ALLOW_NO_TEXT
+TESSERACT_TIMEOUT_PER_ROI = C.TESSERACT_TIMEOUT_PER_ROI
+DOWNSCALE_FOR_DETECT      = C.DOWNSCALE_FOR_DETECT
+NMS_IOU                   = C.NMS_IOU
+IMAGE_CROP_SIZE           = C.IMAGE_CROP_SIZE
+TESSERACT_LANGS           = C.TESSERACT_LANGS
+TESSERACT_OEM             = C.TESSERACT_OEM
+TESSERACT_PSM             = C.TESSERACT_PSM
+OCR_DPI                   = C.OCR_DPI
 
-LABELS                    = dict(getattr(C, "LABELS", {}))
-ALLOW_NO_TEXT             = bool(getattr(C, "ALLOW_NO_TEXT", False))
-TESSERACT_TIMEOUT_PER_ROI = float(getattr(C, "TESSERACT_TIMEOUT_PER_ROI", 5.0))
-DOWNSCALE_FOR_DETECT      = float(getattr(C, "DOWNSCALE_FOR_DETECT", 0.75))
-NMS_IOU                   = float(getattr(C, "NMS_IOU", 0.50))
-IMAGE_CROP_SIZE           = int(getattr(C, "IMAGE_CROP_SIZE", 224))
-TESSERACT_LANGS           = str(getattr(C, "TESSERACT_LANGS", "eng+spa"))
-TESSERACT_OEM             = int(getattr(C, "TESSERACT_OEM", 3))
-TESSERACT_PSM             = int(getattr(C, "TESSERACT_PSM", 6))
-OCR_DPI                   = int(getattr(C, "OCR_DPI", 220))
+# OCR / Depuración (idéntico a LIVE)
+OCR_MIN_ALNUM            = C.OCR_MIN_ALNUM_CHARS
+OCR_MIN_VALID_RATIO      = C.OCR_MIN_VALID_RATIO
+OCR_MAX_SYMBOL_RATIO     = C.OCR_MAX_SYMBOL_RATIO
+OCR_MIN_LEN              = C.OCR_MIN_LENGTH
+OCR_MAX_CHARS            = C.MAX_TEXT_CHARS_PER_ROI
+OCR_UPSCALE_MIN_DIM      = C.OCR_UPSCALE_MIN_DIM
+DEBUG_OCR_PRINTS         = getattr(C, "DEBUG_OCR_PRINTS", False)
+MAX_ROIS_PER_FRAME       = C.MAX_DETECTIONS
+SIMPLE_LEXICON_CHECK     = getattr(C, "SIMPLE_LEXICON_CHECK", False)
 
-# Umbrales de limpieza OCR (mismos que LIVE, con defaults)
-OCR_MIN_ALNUM        = int(getattr(C, "OCR_MIN_ALNUM", 3))           # mínimo [A-Za-z0-9]
-OCR_MIN_VALID_RATIO  = float(getattr(C, "OCR_MIN_VALID_RATIO", 0.40))# alnum / len
-OCR_MAX_SYMBOL_RATIO = float(getattr(C, "OCR_MAX_SYMBOL_RATIO", 0.50))# símbolos / len
-OCR_MIN_LEN          = int(getattr(C, "OCR_MIN_LEN", 2))             # longitud mínima tras limpiar
-OCR_UPSCALE_MIN_DIM  = int(getattr(C, "OCR_UPSCALE_MIN_DIM", 96))
-MAX_TEXT_CHARS_PER_ROI = int(getattr(C, "MAX_TEXT_CHARS_PER_ROI", 512))
-DEBUG_OCR_PRINTS     = bool(getattr(C, "DEBUG_OCR_PRINTS", True))
-MAX_ROIS_PER_FRAME   = int(getattr(C, "MAX_DETECTIONS", 50))
+# Fusión texto↔visual (idénticos a LIVE)
+TEXT_FUSE_IOU_WORD       = getattr(C, "TEXT_FUSE_IOU_WORD", 0.10)   # solape palabra↔caja
+TEXT_MIN_WORDS_PER_ROI   = getattr(C, "TEXT_MIN_WORDS_PER_ROI", 2)  # mínimo palabras
+TEXT_LINE_MAX_VGAP       = getattr(C, "TEXT_LINE_MAX_VGAP", 8)      # gap vertical
+TEXT_LINE_MAX_HGAP       = getattr(C, "TEXT_LINE_MAX_HGAP", 24)     # gap horizontal
 
-# Chequeo léxico opcional
-SIMPLE_LEXICON_CHECK = bool(getattr(C, "SIMPLE_LEXICON_CHECK", False))
-COMMON_WORDS = {
-    # español frecuentes
-    "de","la","que","el","en","y","a","los","del","se","las","por","un","para","con","no",
-    "una","su","al","lo","como","más","pero","sus","le","ya","o","este","sí","porque","esta",
-    "entre","cuando","muy","sin","sobre","también","me","hasta","hay","donde","quien","desde",
-    "todo","nos","durante","todos","uno","les","ni","contra","otros","ese","eso","ante","ellos",
-    "e","esto","mí","antes","algunos","qué","unos","yo","otro","otras","otra","él","tanto",
-    # inglés básicos
-    "the","be","to","of","and","a","in","that","have","i","it","for","not","on","with","he","as",
-    "you","do","at","this","but","his","by","from","they","we","say","her","she","or","an","will",
-    "my","one","all","would","there","their"
-}
+# OCR full-frame
+OCR_FULLFRAME_PSM        = getattr(C, "OCR_FULLFRAME_PSM", 6)       # bloque uniforme
+OCR_FULLFRAME_MIN_DIM    = getattr(C, "OCR_FULLFRAME_MIN_DIM", 900) # lado corto mínimo
 
 from config.ocr_setup import configure_tesseract, build_tessdata_config
 from model import MultimodalFasterRCNN_EfficientB0
 from utils.perf import perf_enabled, ResourceMonitor, PerfLogger
 
 # =========================
-# Geometría / NMS
+# Geometría / NMS duro (igual que LIVE)
 # =========================
-from typing import List as _List, Tuple as _Tuple
+def _area(b): x1,y1,x2,y2=b; return max(0, x2-x1) * max(0, y2-y1)
 
-def iou(a: _Tuple[int,int,int,int], b: _Tuple[int,int,int,int]) -> float:
+def iou(a: Tuple[int,int,int,int], b: Tuple[int,int,int,int]) -> float:
     ax1, ay1, ax2, ay2 = a
     bx1, by1, bx2, by2 = b
     inter_x1 = max(ax1, bx1); inter_y1 = max(ay1, by1)
@@ -102,24 +85,73 @@ def iou(a: _Tuple[int,int,int,int], b: _Tuple[int,int,int,int]) -> float:
     ua = max(1, (ax2-ax1)*(ay2-ay1)); ub = max(1, (bx2-bx1)*(by2-by1))
     return inter / float(ua + ub - inter)
 
-def nms(boxes: _List[_Tuple[int,int,int,int]], scores: _List[float], iou_thr=0.5):
-    keep=[]
-    idxs=list(range(len(boxes)))
-    idxs.sort(key=lambda i: scores[i], reverse=True)
+def nms(boxes, scores, iou_thr=0.5, alpha=0.8):
+    """
+    NMS duro con reponderación por área:
+      adj_score = score / (area ** alpha)
+    """
+    if not boxes:
+        return []
+    areas = [max(1.0, float(_area(b))) for b in boxes]
+    adj_scores = [float(s) / (a ** float(alpha)) for s, a in zip(scores, areas)]
+    idxs = list(range(len(boxes)))
+    idxs.sort(key=lambda i: adj_scores[i], reverse=True)
+    keep = []
     while idxs:
-        i=idxs.pop(0)
+        i = idxs.pop(0)
         keep.append(i)
-        idxs=[j for j in idxs if iou(boxes[i], boxes[j]) < iou_thr]
+        bx1, by1, bx2, by2 = boxes[i]
+        remain = []
+        for j in idxs:
+            ax1, ay1, ax2, ay2 = boxes[j]
+            inter_x1 = max(bx1, ax1); inter_y1 = max(by1, ay1)
+            inter_x2 = min(bx2, ax2); inter_y2 = min(by2, ay2)
+            iw = max(0, inter_x2 - inter_x1); ih = max(0, inter_y2 - inter_y1)
+            inter = iw * ih
+            if inter <= 0:
+                remain.append(j); continue
+            ua = max(1, (bx2 - bx1) * (by2 - by1)) + max(1, (ax2 - ax1) * (ay2 - ay1)) - inter
+            if (inter / float(ua)) < iou_thr:
+                remain.append(j)
+        idxs = remain
     return keep
 
 # =========================
-# OCR helpers
+# OCR helpers (full-frame y ROI)
 # =========================
 def _tess_config_str(psm: int) -> str:
     return f"-l {TESSERACT_LANGS} --oem {int(TESSERACT_OEM)} --psm {int(psm)} --dpi {int(OCR_DPI)} {build_tessdata_config()}"
 
-def run_ocr_pytesseract_once(roi_rgb: np.ndarray, dyn_psm: int) -> str:
-    """OCR por ROI con timeout, reescalado mínimo y limpieza superficial."""
+def _prep_for_ocr_full(rgb: np.ndarray) -> tuple[np.ndarray, float]:
+    """
+    Escala el lado corto a OCR_FULLFRAME_MIN_DIM si hace falta.
+    Devuelve (imagen_escalada, factor_escala_respecto_original).
+    """
+    h, w = rgb.shape[:2]
+    short = min(h, w)
+    if short >= int(OCR_FULLFRAME_MIN_DIM):
+        return rgb, 1.0
+    s = float(OCR_FULLFRAME_MIN_DIM) / float(max(1, short))
+    new_w = int(round(w * s)); new_h = int(round(h * s))
+    up = cv2.resize(rgb, (new_w, new_h), interpolation=cv2.INTER_CUBIC)
+    return up, s
+
+def run_ocr_fullframe_words(rgb: np.ndarray) -> dict:
+    """
+    OCR a nivel de palabra en toda la imagen (image_to_data).
+    Retorna el dict estándar de pytesseract (Output.DICT) y añade "_scale".
+    """
+    img_up, s = _prep_for_ocr_full(rgb)
+    gray = cv2.cvtColor(img_up, cv2.COLOR_RGB2GRAY)
+    cfg = _tess_config_str(OCR_FULLFRAME_PSM)
+    data = pytesseract.image_to_data(gray, config=cfg, output_type=pytesseract.Output.DICT)
+    data["_scale"] = s
+    return data
+
+def run_ocr_pytesseract_roi(roi_rgb: np.ndarray, dyn_psm: int) -> str:
+    """
+    OCR por ROI (fallback si fuese necesario re-OCRizar alguna caja concreta).
+    """
     if roi_rgb.ndim == 3:
         gray = cv2.cvtColor(roi_rgb, cv2.COLOR_RGB2GRAY)
     else:
@@ -137,13 +169,27 @@ def run_ocr_pytesseract_once(roi_rgb: np.ndarray, dyn_psm: int) -> str:
     except Exception:
         return ""
 
-# =========================
+# -------------------------
 # Limpieza + validación OCR (idéntico a LIVE)
-# =========================
+# -------------------------
 _re_alnum   = re.compile(r"[A-Za-z0-9]")
 _re_symbol  = re.compile(r"[^A-Za-z0-9\s]")
-_re_repeat  = re.compile(r"^(.)\1{3,}$")               # 'aaaa', '!!!!!', '____'
+_re_repeat  = re.compile(r"^(.)\1{3,}$")  # 'aaaa', '!!!!!', '____'
 _re_spaces  = re.compile(r"\s+")
+
+# Léxico opcional simple (para filtrar ruido extremo si activas SIMPLE_LEXICON_CHECK)
+COMMON_WORDS = {
+    # ES
+    "de","la","que","el","en","y","a","los","del","se","las","por","un","para","con","no",
+    "una","su","al","lo","como","más","pero","sus","le","ya","o","este","sí","porque","esta",
+    "entre","cuando","muy","sin","sobre","también","me","hasta","hay","donde","quien","desde",
+    "todo","nos","durante","todos","uno","les","ni","contra","otros","ese","eso","ante","ellos",
+    "e","esto","mí","antes","algunos","qué","unos","yo","otro","otras","otra","él","tanto",
+    # EN
+    "the","be","to","of","and","a","in","that","have","i","it","for","not","on","with","he","as",
+    "you","do","at","this","but","his","by","from","they","we","say","her","she","or","an","will",
+    "my","one","all","would","there","their"
+}
 
 def _normalize_unicode_spaces(text: str) -> str:
     t = unicodedata.normalize("NFC", text or "")
@@ -152,6 +198,8 @@ def _normalize_unicode_spaces(text: str) -> str:
     return t
 
 def _lexicon_ok(tokens: List[str]) -> bool:
+    if not SIMPLE_LEXICON_CHECK:
+        return True
     for tok in tokens:
         if tok.lower() in COMMON_WORDS:
             return True
@@ -160,17 +208,10 @@ def _lexicon_ok(tokens: List[str]) -> bool:
 def clean_ocr_text(text: str) -> tuple[str, bool, dict]:
     """
     Devuelve: (texto_limpio, es_valido, métricas/razón)
-    Reglas:
-      - len(t) >= OCR_MIN_LEN
-      - alnum >= OCR_MIN_ALNUM
-      - valid_ratio >= OCR_MIN_VALID_RATIO
-      - symbol_ratio <= OCR_MAX_SYMBOL_RATIO
-      - sin repeticiones absurdas
-      - (opcional) léxico básico
     """
     t = _normalize_unicode_spaces(text)
-    if len(t) > MAX_TEXT_CHARS_PER_ROI:
-        t = t[:MAX_TEXT_CHARS_PER_ROI]
+    if len(t) > OCR_MAX_CHARS:
+        t = t[:OCR_MAX_CHARS]
     L = len(t)
     alnum = len(_re_alnum.findall(t))
     sym   = len(_re_symbol.findall(t))
@@ -188,12 +229,85 @@ def clean_ocr_text(text: str) -> tuple[str, bool, dict]:
         return t, False, {"reason": "low_valid_ratio", "ratio": valid_ratio}
     if symbol_ratio > OCR_MAX_SYMBOL_RATIO:
         return t, False, {"reason": "high_symbol_ratio", "ratio": symbol_ratio}
-    if SIMPLE_LEXICON_CHECK and not _lexicon_ok(tokens):
+    if not _lexicon_ok(tokens):
         return t, False, {"reason": "lexicon_fail", "tokens": tokens[:6]}
     return t, True, {"len": L, "alnum": alnum, "valid_ratio": valid_ratio, "symbol_ratio": symbol_ratio}
 
 # =========================
-# Worker (cola de auditoría)
+# OCR estructuras
+# =========================
+@dataclass
+class OCRWord:
+    text: str
+    bbox: Tuple[int,int,int,int]  # x1,y1,x2,y2 (coords originales)
+    conf: float                   # 0..1
+
+def _extract_words_from_data(data: dict) -> List[OCRWord]:
+    """Convierte el dict de image_to_data a lista de palabras con bbox reescalado a tamaño original."""
+    s = float(data.get("_scale", 1.0) or 1.0)
+    words: List[OCRWord] = []
+    n = len(data.get("text", []))
+    for i in range(n):
+        txt = (data["text"][i] or "").strip()
+        if not txt:
+            continue
+        try:
+            conf = float(data["conf"][i])
+        except Exception:
+            conf = -1.0
+        if conf < 0:
+            continue
+        x, y, w, h = data["left"][i], data["top"][i], data["width"][i], data["height"][i]
+        if w <= 1 or h <= 1:
+            continue
+        # Deshacer escala:
+        if s != 1.0:
+            x = int(round(x / s)); y = int(round(y / s))
+            w = int(round(w / s)); h = int(round(h / s))
+        words.append(
+            OCRWord(
+                text=txt,
+                bbox=(x, y, x + w, y + h),
+                conf=min(max(conf / 100.0, 0.0), 1.0),
+            )
+        )
+    return words
+
+def _group_words_into_lines(words: List[OCRWord], W: int, H: int,
+                            max_vgap: int = TEXT_LINE_MAX_VGAP,
+                            max_hgap: int = TEXT_LINE_MAX_HGAP) -> List[Tuple[Tuple[int,int,int,int], str, List[OCRWord]]]:
+    """
+    Agrupa palabras cercanas en líneas/cajas. Devuelve [(bbox_line, texto_concatenado, palabras_en_la_linea)].
+    """
+    if not words: return []
+    words = sorted(words, key=lambda w: (w.bbox[1], w.bbox[0]))
+
+    def v_center(b): return (b[1] + b[3]) // 2
+
+    lines: List[List[OCRWord]] = []
+    current: List[OCRWord] = [words[0]]
+
+    for w in words[1:]:
+        prev = current[-1]
+        same_line = abs(v_center(prev.bbox) - v_center(w.bbox)) <= max_vgap and (w.bbox[0] - prev.bbox[2]) <= max_hgap
+        if same_line:
+            current.append(w)
+        else:
+            lines.append(current)
+            current = [w]
+    if current:
+        lines.append(current)
+
+    merged = []
+    for line in lines:
+        xs1, ys1, xs2, ys2 = zip(*[w.bbox for w in line])
+        b = (min(xs1), min(ys1), max(xs2), max(ys2))
+        text = " ".join(w.text for w in line)
+        merged.append((b, text, line))
+    return merged
+
+# =========================
+# Worker de auditoría (cola)
 # =========================
 class AuditQueueWorker(QObject):
     """
@@ -208,28 +322,29 @@ class AuditQueueWorker(QObject):
     error       = pyqtSignal(str)
     ready       = pyqtSignal()
 
-    def __init__(self, device: str, checkpoint_path: str, num_classes: int = 15,
-                 text_model_name: str = "bert-base-multilingual-cased", parent=None):
+    def __init__(self, device: str, checkpoint_path: str, num_classes: int = len(LABELS),
+                 text_model_name: str = "bert-base-multilingual-cased", parent=None,
+                 model: Optional[MultimodalFasterRCNN_EfficientB0]=None):
         super().__init__(parent)
         self.device = torch.device(device if device else (DEVICE if isinstance(DEVICE, torch.device) else ("cuda" if torch.cuda.is_available() else "cpu")))
         self.checkpoint_path = checkpoint_path
         self.num_classes = int(num_classes)
         self.text_model_name = text_model_name
 
-        self._q: "queue.Queue[tuple[int, Image.Image]]" = queue.Queue()
+        self._q: "queue.Queue[tuple[int, Image.Image, float]]" = queue.Queue()
         self._pending = 0
         self._pending_lock = threading.Lock()
         self._consumer_thr: Optional[threading.Thread] = None
         self._stop = False
         self._started = False
         self._last_empty = False
-        self._model: Optional[MultimodalFasterRCNN_EfficientB0] = None
+        self._model: Optional[MultimodalFasterRCNN_EfficientB0] = model  # puedes compartir instancia con LIVE
         self._use_amp = torch.cuda.is_available() and (str(self.device).startswith("cuda"))
         self._perf = perf_enabled()
 
     @pyqtSlot()
     def start_worker(self):
-        """Inicializa Tesseract y el modelo multimodal con detector activado (consistente con LIVE)."""
+        """Inicializa Tesseract y el modelo multimodal con detector activado."""
         if self._started:
             return
         try:
@@ -245,22 +360,77 @@ class AuditQueueWorker(QObject):
         self.ready.emit()
 
     def _init_model(self):
-        """Modelo con detector listo (init_detector=True) y en eval()."""
-        self._model = MultimodalFasterRCNN_EfficientB0(
-            num_classes=self.num_classes,
-            text_model_name=self.text_model_name,
-            init_detector=True
-        )
+        """Modelo con detector listo (init_detector=True) y pesos desde checkpoint si no se proporciona modelo."""
+        if self._model is None:
+            self._model = MultimodalFasterRCNN_EfficientB0(
+                num_classes=self.num_classes,
+                text_model_name=self.text_model_name,
+                init_detector=True
+            )
+            self._safe_load_checkpoint(self.checkpoint_path)
+
         try:
             self._model = self._model.to(self.device)
         except Exception:
             self.device = torch.device("cpu")
             self._model = self._model.to(self.device)
         self._model.eval()
+        self._tune_detector_for_recall()
         self._use_amp = torch.cuda.is_available() and (str(self.device).startswith("cuda"))
 
+    def _safe_load_checkpoint(self, path: str):
+        """Carga robusta: admite {'model': sd}, {'state_dict': sd} o sd directo; quita 'module.'; strict=False."""
+        if not path or not os.path.isfile(path):
+            raise FileNotFoundError(f"Checkpoint no encontrado: {path}")
+        ckpt: Dict[str, Any] = torch.load(path, map_location="cpu")
+        if isinstance(ckpt, dict):
+            if "model" in ckpt and isinstance(ckpt["model"], dict):
+                sd = ckpt["model"]
+            elif "state_dict" in ckpt and isinstance(ckpt["state_dict"], dict):
+                sd = ckpt["state_dict"]
+            else:
+                sd = ckpt
+        else:
+            raise ValueError("Formato de checkpoint no soportado")
+
+        new_sd = {}
+        for k, v in sd.items():
+            nk = k[7:] if k.startswith("module.") else k
+            new_sd[nk] = v
+
+        missing, unexpected = self._model.load_state_dict(new_sd, strict=False)
+        if missing:
+            print(f"[audit] Aviso: faltan claves en state_dict ({len(missing)}) (strict=False).")
+        if unexpected:
+            print(f"[audit] Aviso: claves inesperadas en state_dict ({len(unexpected)}).")
+
+    def _tune_detector_for_recall(self):
+        """Relaja RPN/ROIHeads para más propuestas (igual que LIVE)."""
+        det = getattr(self._model, "detector", None) or self._model
+        try:
+            roi = getattr(det, "roi_heads", None)
+            if roi is not None:
+                if hasattr(roi, "score_thresh"): roi.score_thresh = 0.0
+                if hasattr(roi, "nms_thresh"):    roi.nms_thresh = 0.9
+                if hasattr(roi, "detections_per_img"): roi.detections_per_img = 300
+            rpn = getattr(det, "rpn", None)
+            if rpn is not None:
+                # top-N ampliados
+                for attr in ("pre_nms_top_n", "post_nms_top_n"):
+                    if hasattr(rpn, attr) and isinstance(getattr(rpn, attr), dict):
+                        getattr(rpn, attr)["training"] = 4000
+                        getattr(rpn, attr)["testing"]  = 2000
+                if hasattr(rpn, "pre_nms_top_n_train"): rpn.pre_nms_top_n_train = 4000
+                if hasattr(rpn, "pre_nms_top_n_test"):  rpn.pre_nms_top_n_test  = 4000
+                if hasattr(rpn, "post_nms_top_n_train"): rpn.post_nms_top_n_train = 2000
+                if hasattr(rpn, "post_nms_top_n_test"):  rpn.post_nms_top_n_test  = 2000
+                if hasattr(rpn, "nms_thresh"):           rpn.nms_thresh = 0.9
+            print("[audit] Detector relajado para recall: OK")
+        except Exception as e:
+            print(f"[audit] Aviso: no se pudo relajar el detector: {e}")
+
     @pyqtSlot()
-    def start(self):  # compat
+    def start(self):  # alias
         self.start_worker()
 
     @pyqtSlot(object, int)
@@ -275,7 +445,7 @@ class AuditQueueWorker(QObject):
 
     @pyqtSlot()
     def request_stop(self):
-        """Detiene el hilo consumidor y vacía la cola sin abortar en mitad de un procesamiento."""
+        """Detiene el hilo consumidor y vacía la cola sin abortar procesamiento en curso."""
         self._stop = True
         try:
             while not self._q.empty():
@@ -300,12 +470,7 @@ class AuditQueueWorker(QObject):
     def _consume_loop(self):
         while not self._stop:
             try:
-                item = self._q.get(timeout=0.1)
-                if isinstance(item, tuple) and len(item) == 3:
-                    seq_id, pil_img, enq_t = item
-                else:
-                    seq_id, pil_img = item  # compat
-                    enq_t = None
+                seq_id, pil_img, enq_t = self._q.get(timeout=0.1)
             except queue.Empty:
                 if self._pending == 0 and not self._last_empty:
                     self._last_empty = True
@@ -320,23 +485,24 @@ class AuditQueueWorker(QObject):
                     q_wait = 0.0
                     if enq_t is not None:
                         try:
-                            q_wait = max(0.0, (t_start - float(enq_t))) * 1000.0
+                            q_wait = max(0.0, (t_start - float(enq_t)) * 1000.0)
                         except Exception:
                             pass
-                    PerfLogger.log_event('audit_enqueue', {
+                    PerfLogger.log_event('audit_image_done', {
+                        'elapsed_ms': round(t_total, 3),
                         'queue_wait_ms': round(q_wait, 3),
-                        'total_ms': round(t_total, 3),
-                    }, extra={'mode': 'AUDIT', 'seq_id': int(seq_id)})
+                        'counts': {'final': len(result[1])}
+                    })
                 self.processed.emit(seq_id, result)
-            except Exception as e:
-                import traceback
-                self.error.emit(traceback.format_exc() or str(e))
             finally:
                 with self._pending_lock:
                     self._pending = max(0, self._pending - 1)
+                if self._q.empty() and not self._last_empty:
+                    self._last_empty = True
+                    self.queue_empty.emit()
 
     # =========================
-    # Paso 1) Detección
+    # Paso 1) Detección (propuestas visuales)
     # =========================
     @torch.inference_mode()
     def _detect(self, pil_img: Image.Image):
@@ -344,9 +510,8 @@ class AuditQueueWorker(QObject):
         if DOWNSCALE_FOR_DETECT != 1.0:
             w, h = pil_img.size
             pil_s = pil_img.resize((int(w * DOWNSCALE_FOR_DETECT), int(h * DOWNSCALE_FOR_DETECT)), Image.BILINEAR)
-        arr = np.asarray(pil_s.convert("RGB"), dtype=np.uint8).copy()
+        arr = np.asarray(pil_s, dtype=np.uint8).copy()
         x = torch.from_numpy(arr).permute(2, 0, 1).float() / 255.0
-
         device_eff = self.device if (str(self.device).startswith("cuda") and self._use_amp) else torch.device("cpu")
         x = x.to(device_eff, non_blocking=False)
         try:
@@ -358,95 +523,141 @@ class AuditQueueWorker(QObject):
             with torch.no_grad():
                 out = self._model.detector([x])[0]
             self._use_amp = False
-
         if DOWNSCALE_FOR_DETECT != 1.0 and out.get('boxes') is not None:
             out['boxes'] = out['boxes'] / DOWNSCALE_FOR_DETECT
         return out
 
     # =========================
-    # Paso 2) Propuestas (ROIs) + NMS + límite
+    # Paso 2) Propuestas texto-primero + fusión con visual
     # =========================
-    def _collect_rois(self, rgb: np.ndarray, det) -> List[Tuple[int,int,int,int]]:
+    def _proposals_text_and_visual(self, rgb: np.ndarray, det) -> List[Tuple[Tuple[int,int,int,int], str]]:
+        """
+        1) OCR full-frame → palabras (bbox + texto)
+        2) Líneas de texto (texto-primero) → ROIs con texto
+        3) Visual: cajas del detector que cubran ≥ TEXT_MIN_WORDS_PER_ROI palabras → snap al hull de palabras
+        4) Unimos y aplicamos NMS por longitud de texto (proxy de score)
+        """
         H, W = rgb.shape[:2]
-        rois: List[Tuple[int,int,int,int]] = []
 
+        # --- (1) OCR full-frame ---
+        data = run_ocr_fullframe_words(rgb)
+        words = _extract_words_from_data(data)
+
+        # --- (2) Líneas de texto (texto-primero) ---
+        line_rois = _group_words_into_lines(words, W, H)
+        text_props: List[Tuple[Tuple[int,int,int,int], str]] = []
+        for b, t, ws in line_rois:
+            if len(ws) >= TEXT_MIN_WORDS_PER_ROI:
+                text_props.append((b, t))
+
+        # --- (3) Visual → snap por palabras cubiertas ---
         if det is not None and det.get('boxes') is not None:
             boxes = det['boxes'].detach().cpu().tolist()
-            for (x1, y1, x2, y2) in boxes:
+            dscores = det.get('scores')
+            dscores = dscores.detach().cpu().tolist() if dscores is not None else [1.0] * len(boxes)
+            vis_boxes, vis_scores = [], []
+            for (x1, y1, x2, y2), s in zip(boxes, dscores):
                 xi1, yi1, xi2, yi2 = map(int, (x1, y1, x2, y2))
                 if xi1 >= xi2 or yi1 >= yi2:
                     continue
                 xi1 = max(0, min(xi1, W - 1)); xi2 = max(0, min(xi2, W - 1))
                 yi1 = max(0, min(yi1, H - 1)); yi2 = max(0, min(yi2, H - 1))
-                rois.append((xi1, yi1, xi2, yi2))
+                vis_boxes.append((xi1, yi1, xi2, yi2))
+                vis_scores.append(float(s))
 
-        if not rois:
+            # NMS preliminar para no saturar
+            if vis_boxes:
+                keep_idx = nms(vis_boxes, vis_scores, iou_thr=float(NMS_IOU), alpha=0.8)
+                vis_boxes = [vis_boxes[i] for i in keep_idx]
+
+            # Filtrar por cobertura de palabras y snap al hull
+            for vb in vis_boxes:
+                covered = [w for w in words if iou(vb, w.bbox) >= float(TEXT_FUSE_IOU_WORD)]
+                if len(covered) < TEXT_MIN_WORDS_PER_ROI:
+                    continue
+                xs1, ys1, xs2, ys2 = zip(*[w.bbox for w in covered])
+                hb = (min(xs1), min(ys1), max(xs2), max(ys2))
+                covered_sorted = sorted(covered, key=lambda w: (w.bbox[1], w.bbox[0]))
+                text = " ".join(w.text for w in covered_sorted)
+                text_props.append((hb, text))
+
+        # --- (4) NMS y límite K ---
+        if not text_props:
             return []
+        boxes = [b for (b, _) in text_props]
+        scores = [min(len(t), 100) / 100.0 for (_, t) in text_props]  # proxy: más texto → más representativo
+        keep = nms(boxes, scores, iou_thr=float(NMS_IOU), alpha=0.5)
+        fused = [text_props[i] for i in keep]
 
-        keep_idx = nms(rois, [1.0] * len(rois), iou_thr=float(NMS_IOU))
-        rois = [rois[i] for i in keep_idx]
-
-        k = int(MAX_ROIS_PER_FRAME) if MAX_ROIS_PER_FRAME is not None else 50
-        if k > 0 and len(rois) > k:
-            rois = sorted(rois, key=lambda b: (b[2] - b[0]) * (b[3] - b[1]), reverse=True)[:k]
-        return rois
+        k = int(MAX_ROIS_PER_FRAME) if MAX_ROIS_PER_FRAME else 100
+        if k > 0 and len(fused) > k:
+            order = sorted(range(len(fused)), key=lambda i: len(fused[i][1]), reverse=True)[:k]
+            fused = [fused[i] for i in order]
+        if DEBUG_OCR_PRINTS:
+            print(f"[audit/fuse] líneas OCR: {len(line_rois)} | props finales: {len(fused)}")
+        return fused
 
     # =========================
-    # Paso 3) OCR por ROI
+    # Paso 3) Filtro de texto (duro si ALLOW_NO_TEXT=False)
     # =========================
-    def _crop(self, rgb: np.ndarray, box: Tuple[int,int,int,int]) -> np.ndarray:
-        x1, y1, x2, y2 = box
-        H, W = rgb.shape[:2]
-        x1 = max(0, min(x1, W - 1)); x2 = max(0, min(x2, W - 1))
-        y1 = max(0, min(y1, H - 1)); y2 = max(0, min(y2, H - 1))
-        if x2 <= x1 or y2 <= y1:
-            return np.zeros((0, 0, 3), dtype=np.uint8)
-        return rgb[y1:y2, x1:x2, :]
-
-    def _ocr_rois(self, rgb: np.ndarray, rois: List[Tuple[int,int,int,int]]) -> List[str]:
-        texts=[]
-        for i, box in enumerate(rois):
-            roi = self._crop(rgb, box)
-            h, w = roi.shape[:2] if roi.size else (0, 0)
-            dyn_psm = 7 if min(h, w) < (int(OCR_UPSCALE_MIN_DIM) + 20) else int(TESSERACT_PSM)
-            txt = run_ocr_pytesseract_once(roi, dyn_psm)
-            if len(txt) > MAX_TEXT_CHARS_PER_ROI:
-                txt = txt[:MAX_TEXT_CHARS_PER_ROI]
-            if DEBUG_OCR_PRINTS:
-                tlog = (txt[:120] + "…") if len(txt) > 120 else txt
-                print(f"[ocr/audit] roi#{i} {w}x{h} -> {repr(tlog)}")
-            texts.append(txt or "")
-        return texts
+    def _filter_texts(self, props: List[Tuple[Tuple[int,int,int,int], str]]) -> List[Tuple[Tuple[int,int,int,int], str]]:
+        out = []
+        discards = []
+        for b, t in props:
+            t_clean, ok, info = clean_ocr_text(t)
+            if ok or ALLOW_NO_TEXT:
+                out.append((b, t_clean))
+            else:
+                discards.append(info.get("reason", "unk"))
+        if DEBUG_OCR_PRINTS and discards:
+            from collections import Counter
+            print(f"[ocr/filter] descartes: {dict(Counter(discards))}")
+        return out
 
     # =========================
     # Paso 4) Clasificación multimodal
     # =========================
-    def _to_tensor_224_from_rgb(self, rgb: np.ndarray) -> torch.Tensor:
-        res = cv2.resize(rgb, (IMAGE_CROP_SIZE, IMAGE_CROP_SIZE), interpolation=cv2.INTER_LINEAR)
-        return torch.from_numpy(res).permute(2, 0, 1).float() / 255.0
+    def _crop(self, rgb: np.ndarray, box: Tuple[int,int,int,int]) -> np.ndarray:
+        x1,y1,x2,y2 = box
+        H,W = rgb.shape[:2]
+        x1=max(0,min(x1,W-1)); x2=max(0,min(x2,W-1))
+        y1=max(0,min(y1,H-1)); y2=max(0,min(y2,H-1))
+        if x2<=x1 or y2<=y1: return np.zeros((0,0,3), dtype=np.uint8)
+        return rgb[y1:y2, x1:x2, :]
 
-    def _prepare_crops(self, rgb: np.ndarray, rois: List[Tuple[int,int,int,int]]) -> List[torch.Tensor]:
-        return [ self._to_tensor_224_from_rgb(self._crop(rgb, box)) for box in rois ]
-
-    def _classify(self, crops: List[torch.Tensor], texts: List[str]):
-        device_eff = self.device if (str(self.device).startswith("cuda") and self._use_amp) else torch.device("cpu")
-        X = torch.stack(crops, dim=0).to(device_eff, non_blocking=False)
-        with torch.inference_mode():
-            try:
-                with torch.autocast("cuda", enabled=(device_eff.type == "cuda" and self._use_amp)):
-                    logits = self._model.mm_infer(X, texts, device=device_eff)
-            except Exception:
-                device_eff = torch.device("cpu")
-                X = X.to(device_eff)
-                logits = self._model.mm_infer(X, texts, device=device_eff)
-                self._use_amp = False
-            probs = torch.softmax(logits, dim=-1)
-            cls = probs.argmax(dim=-1).tolist()
-            sc  = probs.max(dim=-1).values.tolist()
-        return cls, sc
+    @torch.inference_mode()
+    def _classify(self, rgb: np.ndarray, pairs: List[Tuple[Tuple[int,int,int,int], str]]) -> List[Tuple[Tuple[int,int,int,int], int, float, str]]:
+        crops = []
+        texts = []
+        for box, t in pairs:
+            roi = self._crop(rgb, box)
+            roi_res = cv2.resize(roi, (IMAGE_CROP_SIZE, IMAGE_CROP_SIZE), interpolation=cv2.INTER_AREA)
+            crops.append(torch.from_numpy(roi_res).permute(2, 0, 1).float() / 255.0)
+            texts.append(t)
+        if not crops:
+            return []
+        device_eff = self.device if (str(self.device).startswith("cuda") and torch.cuda.is_available()) else torch.device("cpu")
+        logits = self._model.mm_infer(crops, texts, device=device_eff)
+        probs = torch.softmax(logits, dim=1)
+        scores, labels = torch.max(probs, dim=1)
+        out = []
+        for (box, t), lab, sc in zip(pairs, labels.tolist(), scores.tolist()):
+            out.append((box, int(lab), float(sc), t))
+        return out
 
     # =========================
-    # Paso 5) Filtro por confianza + NMS final
+    # Paso 5) NMS final (post-clasificación)
+    # =========================
+    def _post_nms(self, preds: List[Tuple[Tuple[int,int,int,int], int, float, str]]) -> List[Tuple[Tuple[int,int,int,int], int, float, str]]:
+        if not preds:
+            return []
+        pre_boxes  = [p[0] for p in preds]
+        pre_scores = [p[2] for p in preds]
+        keep_idx = nms(pre_boxes, pre_scores, iou_thr=float(NMS_IOU), alpha=0.8)
+        return [preds[i] for i in keep_idx]
+
+    # =========================
+    # Orquestación por imagen
     # =========================
     def _process_one(self, pil_img: Image.Image):
         rgb = np.asarray(pil_img.convert("RGB"), dtype=np.uint8)
@@ -456,129 +667,90 @@ class AuditQueueWorker(QObject):
             mon.start()
         t_all = __import__('time').perf_counter()
 
-        # Detección
+        # (1) Detección visual
         t1 = __import__('time').perf_counter()
         det  = self._detect(pil_img)
         t_detect = (__import__('time').perf_counter() - t1) * 1000.0
 
-        # Propuestas
+        # (2) Propuestas texto-primero + fusión con visual
         t2 = __import__('time').perf_counter()
-        rois = self._collect_rois(rgb, det)
-        t_collect = (__import__('time').perf_counter() - t2) * 1000.0
-        if DEBUG_OCR_PRINTS:
-            print(f"[audit] propuestas total={len(rois)}")
-        if not rois:
+        rois_txt = self._proposals_text_and_visual(rgb, det)    # [(bbox,text)]
+        t_props = (__import__('time').perf_counter() - t2) * 1000.0
+
+        if not rois_txt:
             elapsed_ms = (__import__('time').perf_counter() - t_all) * 1000.0
             if self._perf:
                 data = {
                     'elapsed_ms': round(elapsed_ms, 3),
-                    'steps_ms': {'detect': round(t_detect, 3), 'collect': round(t_collect, 3)},
+                    'steps_ms': {'detect': round(t_detect, 3), 'props_fusion': round(t_props, 3)},
                     'counts': {'rois_total': 0, 'text_kept': 0, 'final': 0},
                 }
                 if mon is not None:
                     mon.stop(); data['resources'] = mon.summary()
-                PerfLogger.log_event('audit_image', data, extra={'mode': 'AUDIT', 'empty': True})
-            return pil_img, []
+                PerfLogger.log_event('audit_image_done', data)
+            return (pil_img, [])
 
-        # OCR
+        # (3) Filtro de texto
         t3 = __import__('time').perf_counter()
-        texts_raw = self._ocr_rois(rgb, rois)
-        t_ocr = (__import__('time').perf_counter() - t3) * 1000.0
+        pairs = self._filter_texts(rois_txt)                    # [(bbox,text)]
+        t_filter = (__import__('time').perf_counter() - t3) * 1000.0
 
-        # LIMPIEZA + FILTRO de texto (más riguroso)
+        if not pairs:
+            elapsed_ms = (__import__('time').perf_counter() - t_all) * 1000.0
+            if self._perf:
+                data = {
+                    'elapsed_ms': round(elapsed_ms, 3),
+                    'steps_ms': {'detect': round(t_detect, 3), 'props_fusion': round(t_props, 3), 'text_filter': round(t_filter, 3)},
+                    'counts': {'rois_total': len(rois_txt), 'text_kept': 0, 'final': 0},
+                }
+                if mon is not None:
+                    mon.stop(); data['resources'] = mon.summary()
+                PerfLogger.log_event('audit_image_done', data)
+            return (pil_img, [])
+
+        # (4) Clasificación multimodal
         t4 = __import__('time').perf_counter()
-        keep_idx, texts_clean = [], []
-        text_reasons = []
-        for i, t in enumerate(texts_raw):
-            if ALLOW_NO_TEXT:
-                t_clean, _, _ = clean_ocr_text(t)   # limpiamos pero no descartamos por vacío
-                keep_idx.append(i)
-                texts_clean.append(t_clean)
-            else:
-                t_clean, ok, info = clean_ocr_text(t)
-                if ok:
-                    keep_idx.append(i)
-                    texts_clean.append(t_clean)
-                else:
-                    text_reasons.append(info.get("reason", "unknown"))
-        rois_f  = [rois[i] for i in keep_idx]
-        texts_f = texts_clean
-        t_filter = (__import__('time').perf_counter() - t4) * 1000.0
+        preds = self._classify(rgb, pairs)                      # [(bbox,cls_id,score,text)]
+        t_class = (__import__('time').perf_counter() - t4) * 1000.0
 
-        if DEBUG_OCR_PRINTS and text_reasons:
-            from collections import Counter
-            cnt = Counter(text_reasons)
-            print(f"[ocr/filter] descartes: {dict(cnt)}")
-
-        if not rois_f:
+        if not preds:
             elapsed_ms = (__import__('time').perf_counter() - t_all) * 1000.0
             if self._perf:
                 data = {
                     'elapsed_ms': round(elapsed_ms, 3),
-                    'steps_ms': {
-                        'detect': round(t_detect, 3), 'collect': round(t_collect, 3),
-                        'ocr': round(t_ocr, 3), 'text_filter': round(t_filter, 3),
-                    },
-                    'counts': {'rois_total': len(rois), 'text_kept': 0, 'final': 0},
+                    'steps_ms': {'detect': round(t_detect, 3), 'props_fusion': round(t_props, 3), 'text_filter': round(t_filter, 3), 'class': round(t_class, 3)},
+                    'counts': {'rois_total': len(rois_txt), 'text_kept': len(pairs), 'final': 0},
                 }
                 if mon is not None:
                     mon.stop(); data['resources'] = mon.summary()
-                PerfLogger.log_event('audit_image', data, extra={'mode': 'AUDIT', 'empty': True})
-            return pil_img, []
+                PerfLogger.log_event('audit_image_done', data)
+            return (pil_img, [])
 
-        # Clasificación multimodal
+        # (5) NMS final + mapeo de etiquetas
         t5 = __import__('time').perf_counter()
-        crops = self._prepare_crops(rgb, rois_f)
-        t_prep = (__import__('time').perf_counter() - t5) * 1000.0
-        t6 = __import__('time').perf_counter()
-        cls_ids, mm_scores = self._classify(crops, texts_f)
-        t_cls = (__import__('time').perf_counter() - t6) * 1000.0
+        final_preds = self._post_nms(preds)
+        t_nms = (__import__('time').perf_counter() - t5) * 1000.0
 
-        # Filtro por confianza + NMS final
-        t7 = __import__('time').perf_counter()
-        fused=[]
-        for box, cid, ms, t in zip(rois_f, cls_ids, mm_scores, texts_f):
-            if ms >= CONFIDENCE_THRESHOLD:
-                label = LABELS.get(int(cid), str(cid))
-                fused.append((box, label, float(ms), t))
+        # Formato final solicitado: (bbox, label_str, score_float, text_str)
+        results = []
+        for b, cls_id, sc, t in final_preds:
+            results.append((b, LABELS.get(int(cls_id), str(cls_id)), float(sc), t))
 
-        if not fused:
-            elapsed_ms = (__import__('time').perf_counter() - t_all) * 1000.0
-            if self._perf:
-                data = {
-                    'elapsed_ms': round(elapsed_ms, 3),
-                    'steps_ms': {
-                        'detect': round(t_detect, 3), 'collect': round(t_collect, 3),
-                        'ocr': round(t_ocr, 3), 'text_filter': round(t_filter, 3),
-                        'prep_crops': round(t_prep, 3), 'classify': round(t_cls, 3),
-                    },
-                    'counts': {'rois_total': len(rois), 'text_kept': len(rois_f), 'final': 0},
-                }
-                if mon is not None:
-                    mon.stop(); data['resources'] = mon.summary()
-                PerfLogger.log_event('audit_image', data, extra={'mode': 'AUDIT', 'empty': True})
-            return pil_img, []
-
-        pre_boxes  = [p[0] for p in fused]
-        pre_scores = [p[2] for p in fused]
-        keep_idx = nms(pre_boxes, pre_scores, iou_thr=float(NMS_IOU))
-        final = [fused[i] for i in keep_idx]
-        t_nms = (__import__('time').perf_counter() - t7) * 1000.0
-
+        elapsed_ms = (__import__('time').perf_counter() - t_all) * 1000.0
         if self._perf:
-            elapsed_ms = (__import__('time').perf_counter() - t_all) * 1000.0
             data = {
                 'elapsed_ms': round(elapsed_ms, 3),
                 'steps_ms': {
-                    'detect': round(t_detect, 3), 'collect': round(t_collect, 3),
-                    'ocr': round(t_ocr, 3), 'text_filter': round(t_filter, 3),
-                    'prep_crops': round(t_prep, 3), 'classify': round(t_cls, 3),
-                    'nms': round(t_nms, 3),
+                    'detect': round(t_detect, 3),
+                    'props_fusion': round(t_props, 3),
+                    'text_filter': round(t_filter, 3),
+                    'class': round(t_class, 3),
+                    'post_nms': round(t_nms, 3),
                 },
-                'counts': {'rois_total': len(rois), 'text_kept': len(rois_f), 'final': len(final)},
+                'counts': {'rois_total': len(rois_txt), 'text_kept': len(pairs), 'final': len(results)},
             }
             if mon is not None:
                 mon.stop(); data['resources'] = mon.summary()
-            PerfLogger.log_event('audit_image', data, extra={'mode': 'AUDIT'})
+            PerfLogger.log_event('audit_image_done', data)
 
-        return pil_img, final
+        return (pil_img, results)

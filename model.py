@@ -115,16 +115,16 @@ class MultimodalFasterRCNN_EfficientB0(nn.Module):
         text_feats = self.text_encoder(**enc).last_hidden_state[:, 0, :]  # [B, H]
         return self.text_dropout(text_feats)
 
+    # model.py
     def mm_infer(self, crops, texts: list, device: torch.device) -> torch.Tensor:
-        """
-        Realiza inferencia multimodal: recibe batch de crops de imagen y lista de textos,
-        devuelve logits [B, num_classes].
-        """
         if isinstance(crops, list):
             crops = torch.stack(crops, dim=0)
         crops = crops.to(device)
-        visual = self._encode_crops(crops)
+        visual  = self._encode_crops(crops)
         textual = self._encode_texts(texts, device)
+        # --- NUEVO: dar más peso al texto
+        gain = 1.0  # por defecto 1.0
+        textual = textual * float(gain)
         fused = torch.cat([visual, textual], dim=1)
-        logits = self.mm_head(fused)
-        return logits
+        return self.mm_head(fused)
+

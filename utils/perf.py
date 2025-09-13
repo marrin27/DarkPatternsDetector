@@ -28,6 +28,7 @@ import time
 import threading
 from pathlib import Path
 from typing import Any, Dict, Optional
+from config import constants as C
 
 try:
     import psutil  # type: ignore
@@ -44,11 +45,7 @@ def perf_enabled() -> bool:
     """
     if os.getenv("DP_PERF", "").strip() in ("1", "true", "True", "yes", "on"):
         return True
-    try:
-        from config import constants as C  # import local y perezoso
-        return bool(getattr(C, "PERF_LOG", False))
-    except Exception:
-        return False
+    return bool(C.PERF_LOG)
 
 
 def _to_mb(x: float) -> float:
@@ -196,14 +193,8 @@ class PerfLogger:
     def _ensure_path(cls) -> Path:
         if cls._log_path is not None:
             return cls._log_path
-        # Directorio configurable
-        base = None
-        try:
-            from config import constants as C  # type: ignore
-            base = getattr(C, "PERF_DIR", None)
-        except Exception:
-            base = None
-        base_dir = Path(base) if base else Path("build") / "perf_logs"
+        # Directorio configurable (centralizado en constants)
+        base_dir = Path(C.PERF_DIR)
         base_dir.mkdir(parents=True, exist_ok=True)
         ts = time.strftime("%Y%m%d_%H%M%S")
         cls._log_path = base_dir / f"perf_{ts}.jsonl"
@@ -229,4 +220,3 @@ class PerfLogger:
             except Exception:
                 # Evitar que el logging rompa el flujo principal
                 pass
-

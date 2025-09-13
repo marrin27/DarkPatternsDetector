@@ -36,7 +36,7 @@ PERF_DIR: str = "build/perf_logs"
 # ============================================================
 # Umbral mínimo de confianza para aceptar una detección
 CONFIDENCE_THRESHOLD: float = 0.0
-NMS_IOU: float = 0.50
+NMS_IOU: float = 0.25
 
 # Etiquetas de clases de dark patterns
 LABELS = {
@@ -121,6 +121,9 @@ DEBUG_OCR_PRINTS: bool = True
 
 # Ajustes básicos de OCR (se mantienen solo los no-restrictivos)
 OCR_DPI: int = 400                 # DPI eficaz para Tesseract
+# Reescalado mínimo previo a OCR: si la menor dimensión del ROI es
+# inferior a este umbral, se reescala antes de pasar a Tesseract.
+OCR_UPSCALE_MIN_DIM: int = 96
 
 # ============================================================
 # NMS y Fusión de puntuaciones
@@ -217,13 +220,13 @@ _LANDSCAPE_RATIO    = 1.35   # si W/H > umbral → página apaisada
 # ============================================================
 
 # Número mínimo de caracteres alfanuméricos (A–Z, 0–9) requeridos
-OCR_MIN_ALNUM_CHARS: int = 3
+OCR_MIN_ALNUM_CHARS: int = 2
 
 # Proporción mínima de caracteres válidos (alfanuméricos / longitud total)
-OCR_MIN_VALID_RATIO: float = 0.4
+OCR_MIN_VALID_RATIO: float = 0.40
 
 # Umbral máximo de símbolos o caracteres raros permitidos (%, $, #, etc.)
-OCR_MAX_SYMBOL_RATIO: float = 0.5
+OCR_MAX_SYMBOL_RATIO: float = 0.40
 
 # Longitud mínima aceptable (tras limpiar espacios)
 OCR_MIN_LENGTH: int = 2
@@ -240,3 +243,6 @@ OCR_COMMON_WORDS = {
     "cancel", "join", "sign", "subscribe", "shipping", "offer",
     "deal", "discount", "limited", "only", "shop", "now"
 }
+
+# Comprobación léxica simplificada (desactivada por defecto)
+SIMPLE_LEXICON_CHECK: bool = False
