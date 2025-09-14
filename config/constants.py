@@ -134,7 +134,10 @@ OCR_UPSCALE_MIN_DIM: int = 96
 ALLOW_NO_TEXT: bool = False
 
 # Fusión final de scores: multimodal vs pistas visuales
-MM_SCORE_WEIGHT: float = 1.0
+OCR_MIN_WORD_CONF = 0.65   # 0.60–0.75 según agresividad
+MM_SCORE_WEIGHT   = 1.0    # o 0.0 si no quieres usar la prob. multimodal en NMS
+
+# VISUAL_CUES_WEIGHT = 0.0 # lo mantenemos apagado por ahora
 VISUAL_CUES_WEIGHT: float = 0.0
 MAX_TEXT_CHARS_PER_ROI = 512   
 # CAMBIO
@@ -238,10 +241,18 @@ OCR_MAX_LENGTH: int = 512
 OCR_REPEATED_PATTERN: str = r"^(.)\1{3,}$"
 
 # Diccionario simple de stopwords comunes (para validar texto OCR)
-OCR_COMMON_WORDS = {
-    "yes", "no", "free", "off", "buy", "sale", "click", "accept",
-    "cancel", "join", "sign", "subscribe", "shipping", "offer",
-    "deal", "discount", "limited", "only", "shop", "now"
+# Léxico opcional simple (para filtrar ruido extremo si activas SIMPLE_LEXICON_CHECK)
+COMMON_WORDS = {
+    # ES
+    "de","la","que","el","en","y","a","los","del","se","las","por","un","para","con","no",
+    "una","su","al","lo","como","más","pero","sus","le","ya","o","este","sí","porque","esta",
+    "entre","cuando","muy","sin","sobre","también","me","hasta","hay","donde","quien","desde",
+    "todo","nos","durante","todos","uno","les","ni","contra","otros","ese","eso","ante","ellos",
+    "e","esto","mí","antes","algunos","qué","unos","yo","otro","otras","otra","él","tanto",
+    # EN
+    "the","be","to","of","and","a","in","that","have","i","it","for","not","on","with","he","as",
+    "you","do","at","this","but","his","by","from","they","we","say","her","she","or","an","will",
+    "my","one","all","would","there","their"
 }
 
 # Comprobación léxica simplificada (desactivada por defecto)

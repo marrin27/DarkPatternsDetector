@@ -177,20 +177,6 @@ _re_symbol  = re.compile(r"[^A-Za-z0-9\s]")
 _re_repeat  = re.compile(r"^(.)\1{3,}$")  # 'aaaa', '!!!!!', '____'
 _re_spaces  = re.compile(r"\s+")
 
-# Léxico opcional simple (para filtrar ruido extremo si activas SIMPLE_LEXICON_CHECK)
-COMMON_WORDS = {
-    # ES
-    "de","la","que","el","en","y","a","los","del","se","las","por","un","para","con","no",
-    "una","su","al","lo","como","más","pero","sus","le","ya","o","este","sí","porque","esta",
-    "entre","cuando","muy","sin","sobre","también","me","hasta","hay","donde","quien","desde",
-    "todo","nos","durante","todos","uno","les","ni","contra","otros","ese","eso","ante","ellos",
-    "e","esto","mí","antes","algunos","qué","unos","yo","otro","otras","otra","él","tanto",
-    # EN
-    "the","be","to","of","and","a","in","that","have","i","it","for","not","on","with","he","as",
-    "you","do","at","this","but","his","by","from","they","we","say","her","she","or","an","will",
-    "my","one","all","would","there","their"
-}
-
 def _normalize_unicode_spaces(text: str) -> str:
     t = unicodedata.normalize("NFC", text or "")
     t = t.replace("\x0c", "")
@@ -201,7 +187,7 @@ def _lexicon_ok(tokens: List[str]) -> bool:
     if not SIMPLE_LEXICON_CHECK:
         return True
     for tok in tokens:
-        if tok.lower() in COMMON_WORDS:
+        if tok.lower() in C.COMMON_WORDS:
             return True
     return False
 
