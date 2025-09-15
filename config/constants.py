@@ -257,3 +257,26 @@ COMMON_WORDS = {
 
 # Comprobación léxica simplificada (desactivada por defecto)
 SIMPLE_LEXICON_CHECK: bool = False
+
+# Afinado que has aceptado
+VIS_BORDER_GRAD_PCTL = 75
+VIS_BORDER_GRAD_MIN  = 16.0
+VIS_INNER_STD_L_MAX  = 14.0
+VIS_INNER_STD_AB_MAX = 10.0
+VIS_INNER_ENTROPY_MAX = 4.0
+
+# Búsqueda local
+VIS_SEARCH_PAD_FACTOR = 2.2   # 2.0–3.0 según UI
+
+# No agrandar por agrandar (más estricto ⇧)
+VIS_EXPAND_MAX_AREA_X_TEXT = 16.0
+VIS_EXPAND_MAX_FRAME_FRAC  = 0.35
+VIS_EXPAND_MAX_AR          = 14.0
+
+# KMeans + flood-fill
+VIS_KMEANS_K = 2
+VIS_FF_MORPH_CLOSE = 3
+VIS_FF_MIN_FILL_FRAC = 0.40
+
+# Multi-bloque (pop-ups) — opcional
+VIS_MULTIBLOCK_ENABLED = False
