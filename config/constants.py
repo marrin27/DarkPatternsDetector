@@ -134,7 +134,7 @@ OCR_UPSCALE_MIN_DIM: int = 96
 ALLOW_NO_TEXT: bool = False
 
 # Fusión final de scores: multimodal vs pistas visuales
-OCR_MIN_WORD_CONF = 0.65   # 0.60–0.75 según agresividad
+OCR_MIN_WORD_CONF = 0.72   # 0.60–0.80 según agresividad
 MM_SCORE_WEIGHT   = 1.0    # o 0.0 si no quieres usar la prob. multimodal en NMS
 
 # VISUAL_CUES_WEIGHT = 0.0 # lo mantenemos apagado por ahora
@@ -226,7 +226,7 @@ _LANDSCAPE_RATIO    = 1.35   # si W/H > umbral → página apaisada
 OCR_MIN_ALNUM_CHARS: int = 2
 
 # Proporción mínima de caracteres válidos (alfanuméricos / longitud total)
-OCR_MIN_VALID_RATIO: float = 0.40
+OCR_MIN_VALID_RATIO: float = 0.50
 
 # Umbral máximo de símbolos o caracteres raros permitidos (%, $, #, etc.)
 OCR_MAX_SYMBOL_RATIO: float = 0.40
@@ -266,7 +266,7 @@ VIS_INNER_STD_AB_MAX = 10.0
 VIS_INNER_ENTROPY_MAX = 4.0
 
 # Búsqueda local
-VIS_SEARCH_PAD_FACTOR = 2.2   # 2.0–3.0 según UI
+VIS_SEARCH_PAD_FACTOR = 2.0   # 2.0–3.0 según UI
 
 # No agrandar por agrandar (más estricto ⇧)
 VIS_EXPAND_MAX_AREA_X_TEXT = 16.0
@@ -280,3 +280,21 @@ VIS_FF_MIN_FILL_FRAC = 0.40
 
 # Multi-bloque (pop-ups) — opcional
 VIS_MULTIBLOCK_ENABLED = False
+
+# Consenso y checks visuales
+VIS_CONSENSUS_IOU: float = 0.80
+VIS_STRICT_CONSENSUS: bool = True
+VIS_BORDER_CHECK_ENABLED: bool = True
+VIS_INNER_CHECK_ENABLED: bool = True
+VIS_BORDER_MIN_COVER: float = 0.35
+
+# Parámetros de bordes para edge-snap (Canny)
+EDGE_STRIP_PX: int = 3
+EDGE_PCTL_LOW: float = 75.0
+EDGE_PCTL_HIGH: float = 92.0
+EDGE_MIN_RUN: int = 4
+
+# Límites de tamaño/forma de contenedores
+CONTAINER_MAX_AREA_FRAC: float = 0.22
+CONTAINER_MAX_AREA_X_TEXT: float = 16.0
+CONTAINER_MAX_ASPECT_RATIO: float = 14.0
