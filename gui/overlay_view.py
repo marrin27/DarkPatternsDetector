@@ -1028,6 +1028,28 @@ class OverlayGraphicsView(QGraphicsView):
             )
         )
 
+    # overlay_view.py — dentro de class OverlayGraphicsView
+    def _grab_clean_desktop(self):
+        """Devuelve una captura RGB del escritorio SIN el overlay visible."""
+        was_visible = self.isVisible()
+        # Ocultar overlay para que no aparezca en la captura
+        self.setVisible(False)
+        QApplication.processEvents()
+        try:
+            import mss, numpy as np
+            from PIL import Image
+            with mss.mss() as sct:
+                mon = sct.monitors[1] if len(sct.monitors) > 1 else sct.monitors[0]
+                bgra = np.array(sct.grab(mon), dtype=np.uint8)
+                rgb  = bgra[:, :, :3][:, :, ::-1].copy()  # BGR→RGB
+            return Image.fromarray(rgb, "RGB")
+        finally:
+            # Restaurar overlay
+            if was_visible:
+                self.setVisible(True)
+                QApplication.processEvents()
+
+
     # ---------- parada limpia / cierre ----------
     def _ensure_threads_stopped(self):
         """Detiene limpiamente los hilos de LIVE, AUDIT y REPORT al cerrar."""

@@ -15,30 +15,25 @@ from PyQt6.QtGui import QColor
 # ============================================================
 # CONFIGURACIÓN DE ENTORNO
 # ============================================================
-# Evita carga de backends innecesarios de Transformers
 os.environ["TRANSFORMERS_NO_TF"] = "1"
 os.environ["TRANSFORMERS_NO_FLAX"] = "1"
 os.environ["TOKENIZERS_PARALLELISM"] = "false"
 
-# Dispositivo de ejecución
+# Dispositivo
 DEVICE: torch.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 # ============================================================
 # MÉTRICAS Y RENDIMIENTO (opcional)
 # ============================================================
-# Activa logging JSONL de tiempos/consumo (también se puede activar con env var DP_PERF=1)
 PERF_LOG: bool = True
-# Directorio de salida para logs de rendimiento
 PERF_DIR: str = "build/perf_logs"
 
 # ============================================================
 # DETECCIÓN Y CLASIFICACIÓN
 # ============================================================
-# Umbral mínimo de confianza para aceptar una detección
 CONFIDENCE_THRESHOLD: float = 0.0
 NMS_IOU: float = 0.25
 
-# Etiquetas de clases de dark patterns
 LABELS = {
     0: "Intrusive pop-ups",  1: "Trick wording",        2: "Visual interference",
     3: "Preselection",       4: "Fake Urgency",         5: "Deceptive offer",
@@ -47,7 +42,6 @@ LABELS = {
     12: "Hidden costs",      13: "Disguised ads",       14: "Comparison prevention"
 }
 
-# Descripciones breves de las etiquetas
 LABEL_DESCRIPTIONS = {
     0:  "Ventanas emergentes que interrumpen y fuerzan acción inmediata.",
     1:  "Texto diseñado para confundir y guiarte a una elección no deseada.",
@@ -70,7 +64,6 @@ LABEL_DESCRIPTIONS = {
 # ESTADOS Y MODOS
 # ============================================================
 class DetectionStatus(Enum):
-    """Estados de la interfaz y del pipeline de detección/informe."""
     THINKING          = "🧠 Pensando..."
     PAUSED            = "🛑 Pausado"
     NO_REGIONS        = "🚫 No se encontraron regiones"
@@ -89,91 +82,70 @@ class DetectionStatus(Enum):
     DETECTION_ERROR   = "❌ Error en detección"
 
 class DetectionMode(Enum):
-    """Modos de funcionamiento de la aplicación.
-
-    - ``LIVE``: vigilancia continua con detección en tiempo real.
-    - ``AUDIT``: capturas bajo demanda con procesamiento en cola.
-    """
     LIVE  = "Modo Vigilancia"
     AUDIT = "Modo Auditoría"
 
 # ============================================================
 # PARÁMETROS DE DETECCIÓN Y OCR
 # ============================================================
-
-# Número máximo de detecciones por ejecución (LIVE/AUDIT)
-MAX_DETECTIONS: int = 100  # ← RESTAURADO
-
-# Escalado previo a la detección
-DOWNSCALE_FOR_DETECT: float = 0.9  # escala para detección (0.1 - 1.0]
-
-# Tiempo máximo de OCR por región (s)
+MAX_DETECTIONS: int = 100
+DOWNSCALE_FOR_DETECT: float = 0.9
 TESSERACT_TIMEOUT_PER_ROI: float = 10
 
-# Idiomas y parámetros de Tesseract OCR
-# Usa múltiples idiomas combinados para webs en español e inglés
 TESSERACT_LANGS: str = "eng+spa"
-TESSERACT_OEM: int = 3   # 3 = Default
-TESSERACT_PSM: int = 6   # 6 = Bloque de texto uniforme
+TESSERACT_OEM: int = 3      # LSTM default
+TESSERACT_PSM: int = 6      # bloque de texto
 
-# Depuración: imprimir resultados de OCR y configuración de Tesseract en consola
 DEBUG_OCR_PRINTS: bool = True
-
-# Ajustes básicos de OCR (se mantienen solo los no-restrictivos)
-OCR_DPI: int = 400                 # DPI eficaz para Tesseract
-# Reescalado mínimo previo a OCR: si la menor dimensión del ROI es
-# inferior a este umbral, se reescala antes de pasar a Tesseract.
+OCR_DPI: int = 400
 OCR_UPSCALE_MIN_DIM: int = 96
+# OCR full-frame y agrupacion de texto
+OCR_FULLFRAME_PSM: int = 6
+OCR_FULLFRAME_MIN_DIM: int = 900
+LINE_MAX_VCENTER_DELTA: float = 0.60
+LINE_MAX_HGAP_FACTOR: float = 0.80
+PARA_MAX_VGAP_FACTOR: float = 1.20
+PARA_MIN_LINES: int = 1
+TEXT_FUSE_IOU_WORD: float = 0.10
+TEXT_MIN_WORDS_PER_ROI: int = 2
+TEXT_LINE_MAX_VGAP: int = 8
+TEXT_LINE_MAX_HGAP: int = 24
+
 
 # ============================================================
-# NMS y Fusión de puntuaciones
+# NMS y Fusión
 # ============================================================
-# Soft-NMS removed; use hard NMS always
-
-# Permitir o no ROIs sin texto (por defecto, exige texto)
 ALLOW_NO_TEXT: bool = False
-
-# Fusión final de scores: multimodal vs pistas visuales
-OCR_MIN_WORD_CONF = 0.72   # 0.60–0.80 según agresividad
-MM_SCORE_WEIGHT   = 1.0    # o 0.0 si no quieres usar la prob. multimodal en NMS
-
-# VISUAL_CUES_WEIGHT = 0.0 # lo mantenemos apagado por ahora
+OCR_MIN_WORD_CONF: float = 0.72
+MM_SCORE_WEIGHT: float = 1.0
 VISUAL_CUES_WEIGHT: float = 0.0
-MAX_TEXT_CHARS_PER_ROI = 512   
-# CAMBIO
-
+MAX_TEXT_CHARS_PER_ROI: int = 512
 
 # ============================================================
 # PIPELINE PARALELO
 # ============================================================
 QUEUE_SIZE: int = 2
-CAPTURE_WAIT: float = 0.001  # pausa mínima si la cola está llena
-
-# Tamaño base para redimensionar recortes de imagen (ROI)
+CAPTURE_WAIT: float = 0.001
 IMAGE_CROP_SIZE: int = 224
 
 # ============================================================
-# INTERFAZ GRÁFICA - COLORES Y ESTILOS
+# INTERFAZ
 # ============================================================
-# Paleta principal
 PRIMARY_COLOR      = QColor(34, 113, 179, 200)
 PRIMARY_COLOR_H    = QColor(34, 113, 179, 230)
-SECONDARY_COLOR    = QColor(255, 193, 7, 255)  # ámbar
+SECONDARY_COLOR    = QColor(255, 193, 7, 255)
 HOVER_COLOR        = SECONDARY_COLOR
 BOX_BG_COLOR       = QColor(255, 193, 7, 60)
 
-# Menú y bordes
 MENU_COLOR         = PRIMARY_COLOR
 MENU_COLOR_HOVER   = PRIMARY_COLOR_H
 BORDER_COLOR       = SECONDARY_COLOR
 BORDER_WIDTH       = 4
 
-# Botones y menú
 BUTTON_ICON_SIZE   = 24
 MENU_WIDTH         = 515
 MENU_HEIGHT        = 32
 
-# Tooltips
 TOOLTIP_BG_COLOR   = "rgba(30,30,35,0.96)"
 TOOLTIP_FG_COLOR   = "#FFFFFF"
 TOOLTIP_BORDER     = SECONDARY_COLOR
@@ -182,7 +154,6 @@ TOOLTIP_PAD_PX     = 6
 TOOLTIP_RADIUS     = 6
 
 def global_stylesheet() -> str:
-    """Hoja de estilos global para tooltips (QToolTip)."""
     return f"""
     QToolTip {{
         color: {TOOLTIP_FG_COLOR};
@@ -196,15 +167,15 @@ def global_stylesheet() -> str:
     """
 
 # ============================================================
-# TIPOS DE DATOS
+# TIPOS
 # ============================================================
 from typing import Tuple
 from PIL import Image
 BBox = Tuple[int, int, int, int]
-Detection = Tuple[BBox, str, float, str]        # ((x1,y1,x2,y2), label, score, text)
-InformeItem = Tuple[Image.Image, list[Detection]]
+Detection = Tuple[BBox, str, float, str]
+InformeItem = Tuple[Image.Image, list['Detection']]
 
-_IMAGE_EMBED_FORMAT = "PNG"    # PNG RGB plano → evita “negativo”
+_IMAGE_EMBED_FORMAT = "PNG"
 _PNG_COMPRESS_LEVEL = 6
 
 _GRID_STEP_PX_BASE  = 100
@@ -216,32 +187,21 @@ _ID_SCALE           = 0.032
 _ID_PAD             = 4
 
 _ROW_LINE_H         = 5.2
-_LANDSCAPE_RATIO    = 1.35   # si W/H > umbral → página apaisada
+_LANDSCAPE_RATIO    = 1.35
 
 # ============================================================
-# PARÁMETROS DE LIMPIEZA Y FILTRADO DE OCR
+# LIMPIEZA / FILTRADO OCR
 # ============================================================
+OCR_RELAX_NUMERIC: bool = True
+OCR_NUMERIC_MIN_LEN: int = 1
 
-# Número mínimo de caracteres alfanuméricos (A–Z, 0–9) requeridos
 OCR_MIN_ALNUM_CHARS: int = 2
-
-# Proporción mínima de caracteres válidos (alfanuméricos / longitud total)
 OCR_MIN_VALID_RATIO: float = 0.50
-
-# Umbral máximo de símbolos o caracteres raros permitidos (%, $, #, etc.)
 OCR_MAX_SYMBOL_RATIO: float = 0.40
-
-# Longitud mínima aceptable (tras limpiar espacios)
 OCR_MIN_LENGTH: int = 2
-
-# Longitud máxima aceptable (además del límite duro OCR_MAX_NEW_TOKENS)
 OCR_MAX_LENGTH: int = 512
-
-# Expresión regular para detectar repeticiones absurdas tipo "aaaaaa"
 OCR_REPEATED_PATTERN: str = r"^(.)\1{3,}$"
 
-# Diccionario simple de stopwords comunes (para validar texto OCR)
-# Léxico opcional simple (para filtrar ruido extremo si activas SIMPLE_LEXICON_CHECK)
 COMMON_WORDS = {
     # ES
     "de","la","que","el","en","y","a","los","del","se","las","por","un","para","con","no",
@@ -254,47 +214,81 @@ COMMON_WORDS = {
     "you","do","at","this","but","his","by","from","they","we","say","her","she","or","an","will",
     "my","one","all","would","there","their"
 }
-
-# Comprobación léxica simplificada (desactivada por defecto)
 SIMPLE_LEXICON_CHECK: bool = False
 
-# Afinado que has aceptado
-VIS_BORDER_GRAD_PCTL = 75
-VIS_BORDER_GRAD_MIN  = 16.0
-VIS_INNER_STD_L_MAX  = 14.0
-VIS_INNER_STD_AB_MAX = 10.0
-VIS_INNER_ENTROPY_MAX = 4.0
+# ============================================================
+# PARÁMETROS VISUALES (borde, búsqueda local)
+# ============================================================
+# Borde (Sobel en banda de contorno)
+VIS_BORDER_GRAD_PCTL: float = 75.0
+VIS_BORDER_GRAD_MIN:  float = 16.0
 
-# Búsqueda local
-VIS_SEARCH_PAD_FACTOR = 2.0   # 2.0–3.0 según UI
+# Pesos del score visual (se usan en vigilance_thread)
+W_BORDER: float = 0.50
+W_TIGHT:  float = 0.30
+W_HOMO:   float = 0.20
 
-# No agrandar por agrandar (más estricto ⇧)
-VIS_EXPAND_MAX_AREA_X_TEXT = 16.0
-VIS_EXPAND_MAX_FRAME_FRAC  = 0.35
-VIS_EXPAND_MAX_AR          = 14.0
+# Búsqueda alrededor del texto OCR (algo más de contexto → 80/20 antigua)
+VIS_SEARCH_PAD_FACTOR: float = 2.4
 
-# KMeans + flood-fill
-VIS_KMEANS_K = 2
-VIS_FF_MORPH_CLOSE = 3
-VIS_FF_MIN_FILL_FRAC = 0.40
-
-# Multi-bloque (pop-ups) — opcional
-VIS_MULTIBLOCK_ENABLED = False
-
-# Consenso y checks visuales
-VIS_CONSENSUS_IOU: float = 0.80
-VIS_STRICT_CONSENSUS: bool = True
-VIS_BORDER_CHECK_ENABLED: bool = True
-VIS_INNER_CHECK_ENABLED: bool = True
-VIS_BORDER_MIN_COVER: float = 0.35
-
-# Parámetros de bordes para edge-snap (Canny)
+# Edge-snap
 EDGE_STRIP_PX: int = 3
-EDGE_PCTL_LOW: float = 75.0
-EDGE_PCTL_HIGH: float = 92.0
-EDGE_MIN_RUN: int = 4
+EDGE_PCTL_LOW: float = 70.0
+EDGE_PCTL_HIGH: float = 87.0
+EDGE_MIN_RUN: int = 3
 
-# Límites de tamaño/forma de contenedores
-CONTAINER_MAX_AREA_FRAC: float = 0.22
-CONTAINER_MAX_AREA_X_TEXT: float = 16.0
+# Límites de tamaño/forma de contenedores (más permisivos que conservador)
+CONTAINER_MAX_AREA_FRAC: float = 0.26      # fracción máx. del frame
+CONTAINER_MAX_AREA_X_TEXT: float = 20.0    # veces el área del texto OCR
 CONTAINER_MAX_ASPECT_RATIO: float = 14.0
+
+# ============================================================
+# MSER y checks de contenedor
+# ============================================================
+MSER_MIN_AREA: int = 60
+MSER_MAX_AREA: int = 200_000
+MSER_DELTA: int = 5
+MSER_MAX_VARIATION: float = 0.25
+
+VIS_RECT_MIN_TEXT_COVER: float = 0.90
+VIS_RECT_MAX_INNER_STD:  float = 22.0
+VIS_CONSENSUS_IOU: float = 0.70
+
+# Flags y umbrales de apoyo visual
+VISUAL_ENABLED: bool = True
+VIS_USE_EDGE: bool = True
+VIS_USE_MSER: bool = True
+VIS_SUPPORT_MIN: float = 0.35
+VIS_SUPPORT_STRONG: float = 0.70
+
+# ============================================================
+# FUSIÓN / GUARD-RAILS (perfil 80/20 hacia la solución ANTIGUA)
+# ============================================================
+# En tu versión "antigua" no se impone este umbral al registrar candidatos;
+# lo dejamos por compatibilidad si más adelante decides activarlo.
+VIS_MIN_SCORE: float = 0.32
+
+# En la "antigua" no había umbral de fusión; lo fijamos a 0.0 (=desactivado).
+FUSION_MIN_VSCORE: float = 0.0
+
+# Peso del visual en la probabilidad final (algo más alto → más "antigua")
+VISUAL_SUPPORT_WEIGHT: float = 0.22
+
+FUSE_STRATEGY: str = "gate"
+SCORE_BOOST_CAP: float = 1.10
+BASE_SCORE_THR: float = 0.55
+CLASS_SCORE_THR: dict[str, float] = {}
+CLASS_SCORE_THR_BY_ID: dict[int, float] = {}
+
+# Compatibilidad con la versión “nueva” (union capada); aquí no afectan.
+MAX_ENLARGE_FACTOR: float = 1.90
+UNION_MAX_FACTOR: float = 1.90
+
+# ============================================================
+# ESTABILIDAD TEMPORAL Y OVERLAY
+# ============================================================
+STABILITY_MIN_HITS: int = 2
+STABILITY_IOU: float = 0.50
+STABILITY_WINDOW: int = 6
+
+EXCLUSION_MODE: str = "mask"

@@ -2,15 +2,20 @@
 # -*- coding: utf-8 -*-
 """
 LIVE: OCR→BLOQUES (texto manda) + VISUAL (apoyo y contexto) + CLASIFICACIÓN
-- Visual de apoyo: edge-snap + MSER + validación objetiva de borde por gradiente + consenso.
-- OCR relajado si hay números: acepta bloques cortos (p.ej., "6,69€", "-15%", "3x2").
-- El recorte enviado al clasificador es el contenedor visual refinado (más contexto).
-- La probabilidad multimodal se modula suavemente con el score visual (fusión conservadora).
+Mejoras SIN reentrenar:
+- Gating + conmutadores del componente visual (desacople controlable).
+- Doble recorte por ROI (OCR vs VISUAL) y fusión basada en soporte visual.
+- Umbrales por clase + umbral base (post-hoc) para recortar falsos positivos.
+- Suavizado temporal entre frames (estabilidad) para reducir parpadeo/ruido.
+- Conmutadores MSER/EDGE para aislar qué refinado aporta/daña.
+
+IMPORTANTE: Se ha eliminado toda la lógica de “zonas de exclusión” del overlay.
+Si la GUI tapa contenido, se acepta tal cual sin enmascarar ni descartar nada.
 """
 
 from __future__ import annotations
 from dataclasses import dataclass
-from typing import List, Tuple, Optional
+from typing import List, Tuple, Optional, Dict
 import threading, time, re, unicodedata
 
 import numpy as np
@@ -48,9 +53,10 @@ from config import constants as C
 # =====================================================================
 # ALIASES Y CONSTANTES
 # =====================================================================
+BBox                      = Tuple[int, int, int, int]
 DEVICE                    = C.DEVICE
 LABELS                    = C.LABELS
-ALLOW_NO_TEXT             = getattr(C, "ALLOW_NO_TEXT", False)
+ALLOW_NO_TEXT             = C.ALLOW_NO_TEXT
 
 # OCR
 TESSERACT_TIMEOUT_PER_ROI = C.TESSERACT_TIMEOUT_PER_ROI
@@ -59,7 +65,7 @@ TESSERACT_LANGS           = C.TESSERACT_LANGS
 TESSERACT_OEM             = C.TESSERACT_OEM
 TESSERACT_PSM             = C.TESSERACT_PSM
 OCR_DPI                   = C.OCR_DPI
-OCR_MIN_WORD_CONF         = getattr(C, "OCR_MIN_WORD_CONF", 0.72)
+OCR_MIN_WORD_CONF         = C.OCR_MIN_WORD_CONF
 
 OCR_MIN_ALNUM_CHARS       = C.OCR_MIN_ALNUM_CHARS
 OCR_MIN_VALID_RATIO       = C.OCR_MIN_VALID_RATIO
@@ -67,49 +73,70 @@ OCR_MAX_SYMBOL_RATIO      = C.OCR_MAX_SYMBOL_RATIO
 OCR_MIN_LENGTH            = C.OCR_MIN_LENGTH
 OCR_MAX_CHARS             = C.MAX_TEXT_CHARS_PER_ROI
 OCR_UPSCALE_MIN_DIM       = C.OCR_UPSCALE_MIN_DIM
-DEBUG_OCR_PRINTS          = getattr(C, "DEBUG_OCR_PRINTS", False)
-SIMPLE_LEXICON_CHECK      = getattr(C, "SIMPLE_LEXICON_CHECK", False)
+OCR_FULLFRAME_PSM         = C.OCR_FULLFRAME_PSM
+OCR_FULLFRAME_MIN_DIM     = C.OCR_FULLFRAME_MIN_DIM
+LINE_MAX_VCENTER_DELTA    = C.LINE_MAX_VCENTER_DELTA
+LINE_MAX_HGAP_FACTOR      = C.LINE_MAX_HGAP_FACTOR
+PARA_MAX_VGAP_FACTOR      = C.PARA_MAX_VGAP_FACTOR
+PARA_MIN_LINES            = C.PARA_MIN_LINES
+DEBUG_OCR_PRINTS          = C.DEBUG_OCR_PRINTS
+SIMPLE_LEXICON_CHECK      = C.SIMPLE_LEXICON_CHECK
+OCR_REPEATED_PATTERN      = C.OCR_REPEATED_PATTERN
 
-# Relajo numérico
-OCR_RELAX_NUMERIC         = getattr(C, "OCR_RELAX_NUMERIC", True)
-OCR_NUMERIC_MIN_LEN       = getattr(C, "OCR_NUMERIC_MIN_LEN", 1)
+# Relajo numerico
+OCR_RELAX_NUMERIC         = C.OCR_RELAX_NUMERIC
+OCR_NUMERIC_MIN_LEN       = C.OCR_NUMERIC_MIN_LEN
 
-# Visual
+# Visual (originales)
 NMS_IOU                   = C.NMS_IOU
 IMAGE_CROP_SIZE           = C.IMAGE_CROP_SIZE
-VIS_SEARCH_PAD_FACTOR     = getattr(C, "VIS_SEARCH_PAD_FACTOR", 2.5)
-EDGE_STRIP_PX             = getattr(C, "EDGE_STRIP_PX", 3)
-EDGE_PCTL_LOW             = getattr(C, "EDGE_PCTL_LOW", 70.0)
-EDGE_PCTL_HIGH            = getattr(C, "EDGE_PCTL_HIGH", 87.0)
-EDGE_MIN_RUN              = getattr(C, "EDGE_MIN_RUN", 3)
-MSER_MIN_AREA             = getattr(C, "MSER_MIN_AREA", 60)
-MSER_MAX_AREA             = getattr(C, "MSER_MAX_AREA", 200000)
-MSER_DELTA                = getattr(C, "MSER_DELTA", 5)
-MSER_MAX_VARIATION        = getattr(C, "MSER_MAX_VARIATION", 0.25)
-VIS_RECT_MIN_TEXT_COVER   = getattr(C, "VIS_RECT_MIN_TEXT_COVER", 0.90)
-VIS_RECT_MAX_INNER_STD    = getattr(C, "VIS_RECT_MAX_INNER_STD", 22.0)
-VIS_CONSENSUS_IOU         = getattr(C, "VIS_CONSENSUS_IOU", 0.70)
-CONTAINER_MAX_AREA_X_TEXT = getattr(C, "CONTAINER_MAX_AREA_X_TEXT", 24.0)
-CONTAINER_MAX_AREA_FRAC   = getattr(C, "CONTAINER_MAX_AREA_FRAC", 0.28)
-CONTAINER_MAX_ASPECT_RATIO= getattr(C, "CONTAINER_MAX_ASPECT_RATIO", 14.0)
+VIS_SEARCH_PAD_FACTOR     = C.VIS_SEARCH_PAD_FACTOR
+EDGE_STRIP_PX             = C.EDGE_STRIP_PX
+EDGE_PCTL_LOW             = C.EDGE_PCTL_LOW
+EDGE_PCTL_HIGH            = C.EDGE_PCTL_HIGH
+EDGE_MIN_RUN              = C.EDGE_MIN_RUN
+MSER_MIN_AREA             = C.MSER_MIN_AREA
+MSER_MAX_AREA             = C.MSER_MAX_AREA
+MSER_DELTA                = C.MSER_DELTA
+MSER_MAX_VARIATION        = C.MSER_MAX_VARIATION
+VIS_RECT_MIN_TEXT_COVER   = C.VIS_RECT_MIN_TEXT_COVER
+VIS_RECT_MAX_INNER_STD    = C.VIS_RECT_MAX_INNER_STD
+VIS_CONSENSUS_IOU         = C.VIS_CONSENSUS_IOU
+CONTAINER_MAX_AREA_X_TEXT = C.CONTAINER_MAX_AREA_X_TEXT
+CONTAINER_MAX_AREA_FRAC   = C.CONTAINER_MAX_AREA_FRAC
+CONTAINER_MAX_ASPECT_RATIO= C.CONTAINER_MAX_ASPECT_RATIO
 
-# Validación objetiva de borde
-VIS_BORDER_GRAD_PCTL      = getattr(C, "VIS_BORDER_GRAD_PCTL", 75.0)
-VIS_BORDER_GRAD_MIN       = getattr(C, "VIS_BORDER_GRAD_MIN", 16.0)
+# Validacion objetiva de borde
+VIS_BORDER_GRAD_PCTL      = C.VIS_BORDER_GRAD_PCTL
+VIS_BORDER_GRAD_MIN       = C.VIS_BORDER_GRAD_MIN
 
-# Fusión conservadora
-VISUAL_SUPPORT_WEIGHT     = getattr(C, "VISUAL_SUPPORT_WEIGHT", 0.20)
-W_BORDER                  = getattr(C, "W_BORDER", 0.50)
-W_TIGHT                   = getattr(C, "W_TIGHT", 0.30)
-W_HOMO                    = getattr(C, "W_HOMO", 0.20)
+# Fusion (nueva logica)
+VISUAL_ENABLED            = C.VISUAL_ENABLED
+VIS_USE_EDGE              = C.VIS_USE_EDGE
+VIS_USE_MSER              = C.VIS_USE_MSER
+VISUAL_SUPPORT_WEIGHT     = C.VISUAL_SUPPORT_WEIGHT  # peso maximo en boost
+VIS_SUPPORT_MIN           = C.VIS_SUPPORT_MIN        # por debajo, ignora visual
+VIS_SUPPORT_STRONG        = C.VIS_SUPPORT_STRONG     # fuerte -> mezcla 50/50
+FUSE_STRATEGY             = C.FUSE_STRATEGY          # "gate"|"boost"
+SCORE_BOOST_CAP           = C.SCORE_BOOST_CAP        # tope multiplicativo
 
-MAX_ROIS_PER_FRAME        = getattr(C, "MAX_DETECTIONS", 100)
+# Post-proceso (nuevos)
+BASE_SCORE_THR            = C.BASE_SCORE_THR
+CLASS_SCORE_THR           = C.CLASS_SCORE_THR        # por nombre
+CLASS_SCORE_THR_BY_ID     = C.CLASS_SCORE_THR_BY_ID  # por id
 
+# Estabilidad temporal
+STABILITY_MIN_HITS        = C.STABILITY_MIN_HITS     # frames consecutivos
+STABILITY_IOU             = C.STABILITY_IOU
+STABILITY_WINDOW          = C.STABILITY_WINDOW
+
+# Zonas de exclusion (overlay)
+EXCLUSION_MODE            = C.EXCLUSION_MODE
+
+MAX_ROIS_PER_FRAME        = C.MAX_DETECTIONS
 # =====================================================================
 # UTILIDADES DE CAJAS / NMS
 # =====================================================================
-BBox = Tuple[int, int, int, int]
-
 def _area(b: BBox) -> int:
     x1,y1,x2,y2=b; return max(0,x2-x1)*max(0,y2-y1)
 
@@ -163,7 +190,7 @@ def _tess_cfg(psm: int) -> str:
 
 def _prep_full(rgb: np.ndarray) -> tuple[np.ndarray, float]:
     h,w = rgb.shape[:2]; short=min(h,w)
-    min_dim = int(getattr(C, "OCR_FULLFRAME_MIN_DIM", 900))
+    min_dim = int(OCR_FULLFRAME_MIN_DIM)
     if short >= min_dim: return rgb, 1.0
     s = float(min_dim)/float(max(1,short))
     up = cv2.resize(rgb, (int(round(w*s)), int(round(h*s))), interpolation=cv2.INTER_CUBIC)
@@ -173,7 +200,7 @@ def ocr_full_words(rgb: np.ndarray) -> dict:
     up, s = _prep_full(rgb)
     gray = cv2.cvtColor(up, cv2.COLOR_RGB2GRAY)
     data = pytesseract.image_to_data(
-        gray, config=_tess_cfg(getattr(C, "OCR_FULLFRAME_PSM", 6)),
+        gray, config=_tess_cfg(OCR_FULLFRAME_PSM),
         output_type=pytesseract.Output.DICT
     )
     data["_scale"] = s
@@ -214,8 +241,8 @@ def _group_words_to_lines(words: List[OCRWord]) -> List[List[OCRWord]]:
     hs = [w.bbox[3]-w.bbox[1] for w in words]
     h_med = max(1.0, float(np.median(hs)))
     def vcenter(b): return 0.5*(b[1]+b[3])
-    max_vdelta = float(getattr(C, "LINE_MAX_VCENTER_DELTA", 0.6)) * h_med
-    max_hgap   = float(getattr(C, "LINE_MAX_HGAP_FACTOR", 0.8))   * h_med
+    max_vdelta = float(LINE_MAX_VCENTER_DELTA) * h_med
+    max_hgap   = float(LINE_MAX_HGAP_FACTOR)   * h_med
     lines=[]; cur=[words[0]]
     for w in words[1:]:
         prev=cur[-1]
@@ -235,7 +262,7 @@ def _group_lines_to_blocks(lines: List[List[OCRWord]]) -> List[Tuple[BBox, str, 
         line_boxes.append(bb); line_texts.append(txt)
     hs=[b[3]-b[1] for b in line_boxes]
     h_med=max(1.0, float(np.median(hs)))
-    max_vgap=float(getattr(C, "PARA_MAX_VGAP_FACTOR", 1.2))*h_med
+    max_vgap=float(PARA_MAX_VGAP_FACTOR)*h_med
     def horiz_overlap(b1,b2):
         x1=max(b1[0],b2[0]); x2=min(b1[2],b2[2]); return max(0, x2-x1)
     blocks=[]; cur_idxs=[0]
@@ -252,7 +279,7 @@ def _group_lines_to_blocks(lines: List[List[OCRWord]]) -> List[Tuple[BBox, str, 
         bxs=[line_boxes[k] for k in cur_idxs]; bb=_bbox_union(bxs)
         txt=" ".join(line_texts[k] for k in cur_idxs)
         blocks.append((bb, txt, sum([lines[k] for k in cur_idxs], [])))
-    min_lines = int(getattr(C, "PARA_MIN_LINES", 1))
+    min_lines = int(PARA_MIN_LINES)
     if min_lines>1:
         blocks=[b for b in blocks if len(set([id(l) for l in _group_words_to_lines(b[2])]))>=min_lines]
     return blocks
@@ -263,7 +290,7 @@ def _group_lines_to_blocks(lines: List[List[OCRWord]]) -> List[Tuple[BBox, str, 
 _re_alnum  = re.compile(r"[A-Za-z0-9]")
 _re_digit  = re.compile(r"\d")
 _re_symbol = re.compile(r"[^A-Za-z0-9\s]")
-_re_repeat = re.compile(getattr(C, "OCR_REPEATED_PATTERN", r"^(.)\1{3,}$"))
+_re_repeat = re.compile(OCR_REPEATED_PATTERN)
 _re_spaces = re.compile(r"\s+")
 
 def _norm(text: str) -> str:
@@ -482,7 +509,7 @@ def _visual_score(rgb: np.ndarray, container: BBox, text_bb: BBox) -> float:
     hsv = cv2.cvtColor(patch, cv2.COLOR_RGB2HSV)
     v_std = float(np.std(hsv[...,2]))
     homo = max(0.0, 1.0 - v_std/(VIS_RECT_MAX_INNER_STD+1e-6))
-    score = W_BORDER*border_norm + W_TIGHT*tight + W_HOMO*homo
+    score = 0.50*border_norm + 0.30*tight + 0.20*homo
     return float(max(0.0, min(1.0, score)))
 
 @dataclass
@@ -498,10 +525,13 @@ class VisualContextRefiner:
         self.H, self.W = frame_rgb.shape[:2]
 
     def refine(self, ocr_box: BBox) -> VisualContext:
-        edge_box = _edge_snap(self.frame, ocr_box)
-        mser_box = _mser_box(self.frame, ocr_box)
+        if not VISUAL_ENABLED:
+            return VisualContext(_clip_box(ocr_box, self.W, self.H), "fallback", 0.0)
 
         cands: List[tuple[BBox, str]] = []
+        edge_box = _edge_snap(self.frame, ocr_box) if VIS_USE_EDGE else None
+        mser_box = _mser_box(self.frame, ocr_box)  if VIS_USE_MSER else None
+
         if edge_box is not None and _container_ok((self.W,self.H), edge_box, ocr_box):
             cands.append((edge_box, "edge"))
         if mser_box is not None and _container_ok((self.W,self.H), mser_box, ocr_box):
@@ -531,16 +561,109 @@ class VisualContextRefiner:
         return VisualContext(_clip_box(ocr_box, self.W, self.H), "fallback", 0.0)
 
 # =====================================================================
-# FUSIÓN MULTIMODAL (conservadora)
+# FUSIÓN MULTIMODAL (doble recorte + gating por vscore)
 # =====================================================================
-def fuse_multimodal_score(mm_prob: float, visual_score: float) -> float:
-    """mm_prob * (1 + w * visual_score)  ;  w=VISUAL_SUPPORT_WEIGHT."""
+def _combine_probs(p_vis: torch.Tensor, p_ocr: torch.Tensor, vscore: float) -> torch.Tensor:
+    """
+    Si el soporte visual es bajo → nos quedamos con OCR.
+    Si es medio → mezcla 30/70 (vis/ocr).
+    Si es alto → mezcla 50/50.
+    """
+    if vscore < float(VIS_SUPPORT_MIN):
+        wv = 0.0; wo = 1.0
+    elif vscore < float(VIS_SUPPORT_STRONG):
+        wv = 0.30; wo = 0.70
+    else:
+        wv = 0.50; wo = 0.50
+    return wv*p_vis + wo*p_ocr
+
+def fuse_multimodal_score_boost(mm_prob: float, visual_score: float) -> float:
+    """
+    Estrategia "boost": mm_prob * (1 + w * visual_score) con tope.
+    """
     w = float(VISUAL_SUPPORT_WEIGHT)
-    return float(max(0.0, min(1.0, mm_prob*(1.0 + w*visual_score))))
+    boost = (1.0 + w*visual_score)
+    boost = min(boost, float(SCORE_BOOST_CAP))
+    return float(max(0.0, min(1.0, mm_prob*boost)))
 
 # =====================================================================
-# HILO DE VIGILANCIA (captura → OCR → visual apoyo → clasificador → NMS)
+# ESTABILIDAD TEMPORAL
 # =====================================================================
+@dataclass
+class _Track:
+    box: BBox
+    label: str
+    prob: float
+    hits: int
+    ttl: int
+    text: str   # NEW
+
+class StableFilter:
+    def __init__(self):
+        self._tracks: List[_Track] = []
+
+    def update_and_filter(self, dets: List[Tuple[BBox, str, float, str]]) -> List[Tuple[BBox, str, float, str]]:
+        """
+        dets: [(box, label, prob, text)]
+        Devuelve sólo las detecciones estables (≥ hits) o muy seguras.
+        """
+        new_tracks: List[_Track] = []
+
+        # Decaimiento de pistas previas
+        for t in self._tracks:
+            t.ttl -= 1
+
+        # Asociar por IoU + misma clase
+        for (b,l,p,txt) in dets:
+            match_idx = -1
+            best_iou = 0.0
+            for j, t in enumerate(self._tracks):
+                if t.label != l or t.ttl <= 0: continue
+                iouv = iou(b, t.box)
+                if iouv > best_iou and iouv >= float(STABILITY_IOU):
+                    best_iou = iouv; match_idx = j
+            if match_idx >= 0:
+                t = self._tracks[match_idx]
+                # actualización suavizada
+                x1 = int(round(0.5*(t.box[0] + b[0])))
+                y1 = int(round(0.5*(t.box[1] + b[1])))
+                x2 = int(round(0.5*(t.box[2] + b[2])))
+                y2 = int(round(0.5*(t.box[3] + b[3])))
+                t.box = (x1,y1,x2,y2)
+                t.prob = max(t.prob, p)
+                t.hits = min(t.hits+1, 999)
+                t.ttl  = int(STABILITY_WINDOW)
+                # Añade dentro del branch de match existente:
+                # 🔁 DESPUÉS (dentro del match)
+                if txt and (not getattr(t, "text", "") or len(txt) > len(t.text)):
+                    t.text = txt
+
+                new_tracks.append(t)
+            else:
+                new_tracks.append(_Track(b, l, p, hits=1, ttl=int(STABILITY_WINDOW), text=(txt or "")))
+
+        self._tracks = [t for t in new_tracks if t.ttl > 0]
+
+        # Criterio de aceptación: hits o prob alta
+        accepted=[]
+        for t in self._tracks:
+            thr = _thr_for_label(t.label)
+            high = max(thr + 0.10, 0.80)  # "muy seguro" pasa en 1 frame
+            if t.hits >= int(STABILITY_MIN_HITS) or t.prob >= high:
+                accepted.append((t.box, t.label, t.prob, t.text))
+
+        return accepted
+
+# =====================================================================
+# HILO DE VIGILANCIA (captura → OCR → visual → clasificador → NMS)
+# =====================================================================
+def _thr_for_label(label: str, cls_id: Optional[int]=None) -> float:
+    if cls_id is not None and int(cls_id) in CLASS_SCORE_THR_BY_ID:
+        return float(CLASS_SCORE_THR_BY_ID[int(cls_id)])
+    if label in CLASS_SCORE_THR:
+        return float(CLASS_SCORE_THR[label])
+    return float(BASE_SCORE_THR)
+
 class VigilanceThread(QThread):
     result_ready = pyqtSignal(object)
     error        = pyqtSignal(str)
@@ -556,20 +679,21 @@ class VigilanceThread(QThread):
         self._sct: Optional[mss.mss] = None
         self._use_amp = torch.cuda.is_available() and (str(DEVICE).startswith("cuda"))
         self._downscale = float(DOWNSCALE_FOR_DETECT)
+        self._stable = StableFilter()
         try: configure_tesseract(strict=True)
         except Exception as e: self.error.emit(f"Error configurando Tesseract: {e}")
 
     # ---- control ----
-    @pyqtSlot()  
+    @pyqtSlot()
     def pause(self):  self._run=False; self._wake.clear()
-    @pyqtSlot()  
+    @pyqtSlot()
     def resume(self): self._run=True;  self._wake.set()
-    @pyqtSlot(int)  
+    @pyqtSlot(int)
     def update_interval(self, ms:int): self._interval_ms = max(80, min(2000, int(ms)))
-    @pyqtSlot()  
+    @pyqtSlot()
     def request_stop(self): self._stop=True; self._run=False; self._wake.set()
 
-    # ---- captura ----
+    # ---- captura (SIN exclusiones, frame tal cual) ----
     def _grab(self) -> tuple[Image.Image, np.ndarray]:
         if self._sct is None: self._sct = mss.mss()
         mons = getattr(self._sct, 'monitors', []) or []
@@ -593,26 +717,48 @@ class VigilanceThread(QThread):
         res = cv2.resize(rgb, (IMAGE_CROP_SIZE, IMAGE_CROP_SIZE), interpolation=cv2.INTER_LINEAR)
         return torch.from_numpy(res).permute(2,0,1).float()/255.0
 
-    # ---- clasificación multimodal ----
-    def _classify(self, crops: List[torch.Tensor], texts: List[str]):
+    # ---- clasificación multimodal (doble recorte) ----
+    def _classify_dual(self, crops_vis: List[torch.Tensor], crops_ocr: List[torch.Tensor], texts: List[str], v_scores: List[float]):
         dev = DEVICE if (str(DEVICE).startswith("cuda") and self._use_amp) else torch.device("cpu")
-        X = torch.stack(crops,0).to(dev, non_blocking=False)
+
+        X_vis = torch.stack(crops_vis,0) if crops_vis else torch.empty(0)
+        X_ocr = torch.stack(crops_ocr,0) if crops_ocr else torch.empty(0)
+        X_all = torch.cat([X_vis, X_ocr], dim=0).to(dev) if (len(crops_vis)+len(crops_ocr))>0 else torch.empty(0)
+
+        texts_all = texts + texts
+
         with torch.inference_mode():
             try:
                 with torch.autocast("cuda", enabled=(dev.type=="cuda" and self._use_amp)):
-                    logits = self._model.mm_infer(X, texts, device=dev)
+                    logits_all = self._model.mm_infer(X_all, texts_all, device=dev)
             except Exception:
-                dev = torch.device("cpu"); X = X.to(dev)
-                logits = self._model.mm_infer(X, texts, device=dev); self._use_amp=False
-            probs = torch.softmax(logits, dim=-1)
-            cls   = probs.argmax(dim=-1).tolist()
-            sc    = probs.max(dim=-1).values.tolist()
-        return cls, sc
+                dev = torch.device("cpu")
+                X_all = X_all.to(dev)
+                logits_all = self._model.mm_infer(X_all, texts_all, device=dev); self._use_amp=False
 
-    # ---- propuestas OCR + refinado visual ----
-    def _proposals(self, rgb: np.ndarray) -> List[Tuple[BBox, str, float]]:
+            probs_all = torch.softmax(logits_all, dim=-1)
+
+        n = len(texts)
+        probs_vis = probs_all[:n, :]
+        probs_ocr = probs_all[n:, :]
+
+        out_cls=[]; out_prob=[]
+        for i in range(n):
+            p_comb = _combine_probs(probs_vis[i], probs_ocr[i], float(v_scores[i]))
+            cls_id = int(torch.argmax(p_comb).item())
+            prob   = float(torch.max(p_comb).item())
+
+            if FUSE_STRATEGY == "boost":
+                prob = fuse_multimodal_score_boost(prob, float(v_scores[i]))
+
+            out_cls.append(cls_id); out_prob.append(prob)
+
+        return out_cls, out_prob
+
+    # ---- propuestas OCR + refinado visual (SIN exclusiones) ----
+    def _proposals(self, rgb: np.ndarray) -> List[Tuple[BBox, BBox, str, float]]:
         """
-        Devuelve lista de (final_box, text, visual_score)
+        Devuelve lista de (final_box, ocr_box, text, visual_score)
         - text: bloque OCR limpio (con relajo numérico).
         - final_box: contenedor visual refinado; si no hay apoyo, bbox OCR.
         - visual_score: 0..1 (calidad del apoyo visual).
@@ -639,12 +785,18 @@ class VigilanceThread(QThread):
             # Filtrado geométrico suave (sólo extremos patológicos)
             if not _container_ok((W,H), final_box, bb):
                 final_box = _clip_box(bb, W, H)  # fallback a OCR
+                vscore    = 0.0
 
-            results.append((final_box, t_clean, vscore))
+            results.append((final_box, _clip_box(bb,W,H), t_clean, vscore))
 
         if DEBUG_OCR_PRINTS:
             print(f"[live] palabras:{len(words)} líneas:{len(lines)} bloques:{len(blocks)} → props:{len(results)}")
         return results
+
+    # ---- umbralado por clase ----
+    def _passes_threshold(self, label: str, cls_id: int, prob: float) -> bool:
+        thr = _thr_for_label(label, cls_id)
+        return float(prob) >= float(thr)
 
     # ---- bucle principal ----
     def run(self):
@@ -671,25 +823,45 @@ class VigilanceThread(QThread):
                     self.result_ready.emit({'result':(pil, []), 'elapsed':int(elapsed)})
                     time.sleep(self._interval_ms/1000.0); continue
 
-                # Clasificamos usando el contenedor refinado (más contexto)
-                keep_boxes=[b for b,_,_ in props]
-                keep_texts=[t for _,t,_ in props]
-                vis_scores=[s for _,_,s in props]
-                crops=[self._to_tensor(self._crop(rgb,b)) for b in keep_boxes]
+                # Clasificamos usando ambos recortes (visual+ocr)
+                keep_boxes=[b for b,_,_,_ in props]           # visual (refinado o fallback)
+                ocr_boxes =[b for _,b,_,_ in props]
+                keep_texts=[t for _,_,t,_ in props]
+                vis_scores=[s for _,_,_,s in props]
+
+                crops_vis=[self._to_tensor(self._crop(rgb,b)) for b in keep_boxes]
+                crops_ocr=[self._to_tensor(self._crop(rgb,b)) for b in ocr_boxes]
 
                 t3 = time.perf_counter()
-                cls_ids, mm_probs = self._classify(crops, keep_texts)
+                cls_ids, probs = self._classify_dual(crops_vis, crops_ocr, keep_texts, vis_scores)
                 t_cls = (time.perf_counter()-t3)*1000.0
 
-                # Fusión conservadora con apoyo visual
-                fused_probs = [fuse_multimodal_score(mm, vs) for mm,vs in zip(mm_probs, vis_scores)]
+                # Umbralado por clase antes de NMS (limpia ruido)
+                prelim=[]
+                for i,(b,txt) in enumerate(zip(keep_boxes, keep_texts)):
+                    label = LABELS.get(int(cls_ids[i]), f"{cls_ids[i]}")
+                    prob  = float(probs[i])
+                    if self._passes_threshold(label, int(cls_ids[i]), prob):
+                        prelim.append((b, label, prob, txt))
 
-                # NMS sobre las cajas (ponderadas por prob. fusionada)
-                keep_idx = nms(keep_boxes, fused_probs, iou_thr=float(NMS_IOU))
-                final=[(keep_boxes[i],
-                        LABELS.get(int(cls_ids[i]), f"{cls_ids[i]}"),
-                        float(fused_probs[i]),
-                        keep_texts[i]) for i in keep_idx]
+                if not prelim:
+                    elapsed = (time.perf_counter()-t_all)*1000.0
+                    if self._perf:
+                        data={'elapsed_ms':round(elapsed,3),
+                              'steps_ms':{'props':round(t_props,3),'classify':round(t_cls,3)},
+                              'counts':{'rois_total':len(props),'final':0}}
+                    if mon is not None: mon.stop(); data['resources']=mon.summary()
+                    PerfLogger.log_event('live_iteration', data, extra={'mode':'LIVE','empty_thr':True})
+                    self.result_ready.emit({'result':(pil, []), 'elapsed':int(elapsed)})
+                    time.sleep(self._interval_ms/1000.0); continue
+
+                # NMS sobre las cajas (ponderadas por prob. ya fusionada)
+                nms_boxes=[p[0] for p in prelim]; nms_scores=[p[2] for p in prelim]
+                keep_idx = nms(nms_boxes, nms_scores, iou_thr=float(NMS_IOU))
+                final=[prelim[i] for i in keep_idx]  # [(box,label,prob,text)]
+
+                # Estabilidad temporal (filtro)
+                final = self._stable.update_and_filter(final)
 
                 elapsed = (time.perf_counter()-t_all)*1000.0
                 if self._perf:
