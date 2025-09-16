@@ -535,7 +535,7 @@ class OverlayGraphicsView(QGraphicsView):
         - LIVE: bloquea tras la primera detección.
         - AUDIT: bloquea tras la primera captura.
         """
-        return bool((self._det_events > 0) or (self._cap_events > 0))
+        return bool((self._det_events > 0) or self.audit_started or (self._cap_events > 0))
 
     def toggle_mode(self):
         """Cambia entre LIVE y AUDIT, respetando bloqueos por actividad previa."""

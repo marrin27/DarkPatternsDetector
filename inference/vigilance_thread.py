@@ -578,14 +578,117 @@ def _combine_probs(p_vis: torch.Tensor, p_ocr: torch.Tensor, vscore: float) -> t
     return wv*p_vis + wo*p_ocr
 
 def fuse_multimodal_score_boost(mm_prob: float, visual_score: float) -> float:
-    """
-    Estrategia "boost": mm_prob * (1 + w * visual_score) con tope.
-    """
-    w = float(VISUAL_SUPPORT_WEIGHT)
-    boost = (1.0 + w*visual_score)
+    """Apply multiplicative boost when VISUAL support is enabled."""
+    boost = 1.0 + float(VISUAL_SUPPORT_WEIGHT) * float(visual_score)
     boost = min(boost, float(SCORE_BOOST_CAP))
-    return float(max(0.0, min(1.0, mm_prob*boost)))
+    return float(max(0.0, min(1.0, mm_prob * boost)))
 
+def _crop(rgb: np.ndarray, box: BBox) -> np.ndarray:
+    x1, y1, x2, y2 = box
+    H, W = rgb.shape[:2]
+    x1 = max(0, min(x1, W - 1))
+    x2 = max(0, min(x2, W - 1))
+    y1 = max(0, min(y1, H - 1))
+    y2 = max(0, min(y2, H - 1))
+    if x2 <= x1 or y2 <= y1:
+        return np.zeros((0, 0, 3), dtype=np.uint8)
+    return rgb[y1:y2, x1:x2, :]
+
+def _to_tensor(rgb: np.ndarray) -> torch.Tensor:
+    res = cv2.resize(rgb, (IMAGE_CROP_SIZE, IMAGE_CROP_SIZE), interpolation=cv2.INTER_LINEAR)
+    return torch.from_numpy(res).permute(2, 0, 1).float() / 255.0
+
+def generate_proposals(rgb: np.ndarray, exclusion_boxes: Optional[List[BBox]] = None) -> List[Tuple[BBox, BBox, str, float]]:
+    data = ocr_full_words(rgb)
+    words = _extract_words(data)
+    if not words:
+        return []
+    lines = _group_words_to_lines(words)
+    blocks = _group_lines_to_blocks(lines)
+    W, H = rgb.shape[1], rgb.shape[0]
+    results: List[Tuple[BBox, BBox, str, float]] = []
+
+    def intersects_exclusion(box: BBox) -> bool:
+        if not exclusion_boxes or EXCLUSION_MODE != "drop":
+            return False
+        for ex in exclusion_boxes:
+            if iou(box, ex) > 0.0:
+                return True
+        return False
+
+    for bb, txt, _ in blocks:
+        if intersects_exclusion(bb):
+            continue
+        clean_txt, ok, _ = clean_text(txt)
+        if not (ALLOW_NO_TEXT or ok):
+            continue
+        refiner = VisualContextRefiner(rgb)
+        refined = refiner.refine(bb)
+        final_box = refined.box
+        vscore = float(refined.score)
+        if not _container_ok((W, H), final_box, bb):
+            final_box = _clip_box(bb, W, H)
+            vscore = 0.0
+        results.append((final_box, _clip_box(bb, W, H), clean_txt, vscore))
+    if DEBUG_OCR_PRINTS:
+        print(f"[live] palabras:{len(words)} lineas:{len(lines)} bloques:{len(blocks)} -> props:{len(results)}")
+    return results
+
+def classify_proposals(
+    model,
+    rgb: np.ndarray,
+    proposals: List[Tuple[BBox, BBox, str, float]],
+    device: torch.device,
+    use_amp: bool,
+) -> Tuple[List[int], List[float], bool]:
+    if not proposals:
+        return [], [], False
+    crops_vis = [_to_tensor(_crop(rgb, box)) for (box, _, _, _) in proposals]
+    crops_ocr = [_to_tensor(_crop(rgb, ocr_box)) for (_, ocr_box, _, _) in proposals]
+    texts = [text for (_, _, text, _) in proposals]
+    vis_scores = [float(score) for (_, _, _, score) in proposals]
+    X_vis = torch.stack(crops_vis, 0) if crops_vis else torch.empty(0)
+    X_ocr = torch.stack(crops_ocr, 0) if crops_ocr else torch.empty(0)
+    X_all = torch.cat([X_vis, X_ocr], dim=0).to(device if (device.type == "cuda" and use_amp) else torch.device("cpu"))
+    texts_all = texts + texts
+    dev = X_all.device
+    fallback = False
+    with torch.inference_mode():
+        try:
+            with torch.autocast("cuda", enabled=(dev.type == "cuda" and use_amp)):
+                logits_all = model.mm_infer(X_all, texts_all, device=dev)
+        except Exception:
+            dev = torch.device("cpu")
+            X_all = X_all.to(dev)
+            logits_all = model.mm_infer(X_all, texts_all, device=dev)
+            fallback = True
+    probs_all = torch.softmax(logits_all, dim=-1)
+    n = len(proposals)
+    probs_vis = probs_all[:n, :]
+    probs_ocr = probs_all[n:, :]
+    cls_ids: List[int] = []
+    probs: List[float] = []
+    for idx in range(n):
+        combined = _combine_probs(probs_vis[idx], probs_ocr[idx], vis_scores[idx])
+        cls_id = int(torch.argmax(combined).item())
+        prob = float(torch.max(combined).item())
+        if FUSE_STRATEGY == "boost":
+            prob = fuse_multimodal_score_boost(prob, vis_scores[idx])
+        cls_ids.append(cls_id)
+        probs.append(prob)
+    return cls_ids, probs, fallback
+
+def apply_thresholds(
+    proposals: List[Tuple[BBox, BBox, str, float]],
+    cls_ids: List[int],
+    probs: List[float],
+) -> List[Tuple[BBox, str, float, str]]:
+    output: List[Tuple[BBox, str, float, str]] = []
+    for (final_box, _ocr_box, text, _), cls_id, prob in zip(proposals, cls_ids, probs):
+        label = LABELS.get(int(cls_id), f"{cls_id}")
+        if prob >= _thr_for_label(label, int(cls_id)):
+            output.append((final_box, label, float(prob), text))
+    return output
 # =====================================================================
 # ESTABILIDAD TEMPORAL
 # =====================================================================
@@ -679,6 +782,7 @@ class VigilanceThread(QThread):
         self._sct: Optional[mss.mss] = None
         self._use_amp = torch.cuda.is_available() and (str(DEVICE).startswith("cuda"))
         self._downscale = float(DOWNSCALE_FOR_DETECT)
+        self._exclusion_boxes: List[BBox] = []
         self._stable = StableFilter()
         try: configure_tesseract(strict=True)
         except Exception as e: self.error.emit(f"Error configurando Tesseract: {e}")
@@ -690,10 +794,14 @@ class VigilanceThread(QThread):
     def resume(self): self._run=True;  self._wake.set()
     @pyqtSlot(int)
     def update_interval(self, ms:int): self._interval_ms = max(80, min(2000, int(ms)))
+    @pyqtSlot(object)
+    def update_exclusion_zones(self, boxes: Optional[List[BBox]]):
+        data = boxes or []
+        self._exclusion_boxes = [tuple(map(int, b)) for b in data]
+
     @pyqtSlot()
     def request_stop(self): self._stop=True; self._run=False; self._wake.set()
 
-    # ---- captura (SIN exclusiones, frame tal cual) ----
     def _grab(self) -> tuple[Image.Image, np.ndarray]:
         if self._sct is None: self._sct = mss.mss()
         mons = getattr(self._sct, 'monitors', []) or []
@@ -705,99 +813,9 @@ class VigilanceThread(QThread):
         return Image.fromarray(rgb, "RGB"), rgb
 
     # ---- utilidades ----
-    def _crop(self, rgb: np.ndarray, b: BBox) -> np.ndarray:
-        x1,y1,x2,y2 = b
-        H,W = rgb.shape[:2]
-        x1=max(0,min(x1,W-1)); x2=max(0,min(x2,W-1))
-        y1=max(0,min(y1,H-1)); y2=max(0,min(y2,H-1))
-        if x2<=x1 or y2<=y1: return np.zeros((0,0,3), dtype=np.uint8)
-        return rgb[y1:y2, x1:x2, :]
-
-    def _to_tensor(self, rgb: np.ndarray) -> torch.Tensor:
-        res = cv2.resize(rgb, (IMAGE_CROP_SIZE, IMAGE_CROP_SIZE), interpolation=cv2.INTER_LINEAR)
-        return torch.from_numpy(res).permute(2,0,1).float()/255.0
-
     # ---- clasificación multimodal (doble recorte) ----
-    def _classify_dual(self, crops_vis: List[torch.Tensor], crops_ocr: List[torch.Tensor], texts: List[str], v_scores: List[float]):
-        dev = DEVICE if (str(DEVICE).startswith("cuda") and self._use_amp) else torch.device("cpu")
-
-        X_vis = torch.stack(crops_vis,0) if crops_vis else torch.empty(0)
-        X_ocr = torch.stack(crops_ocr,0) if crops_ocr else torch.empty(0)
-        X_all = torch.cat([X_vis, X_ocr], dim=0).to(dev) if (len(crops_vis)+len(crops_ocr))>0 else torch.empty(0)
-
-        texts_all = texts + texts
-
-        with torch.inference_mode():
-            try:
-                with torch.autocast("cuda", enabled=(dev.type=="cuda" and self._use_amp)):
-                    logits_all = self._model.mm_infer(X_all, texts_all, device=dev)
-            except Exception:
-                dev = torch.device("cpu")
-                X_all = X_all.to(dev)
-                logits_all = self._model.mm_infer(X_all, texts_all, device=dev); self._use_amp=False
-
-            probs_all = torch.softmax(logits_all, dim=-1)
-
-        n = len(texts)
-        probs_vis = probs_all[:n, :]
-        probs_ocr = probs_all[n:, :]
-
-        out_cls=[]; out_prob=[]
-        for i in range(n):
-            p_comb = _combine_probs(probs_vis[i], probs_ocr[i], float(v_scores[i]))
-            cls_id = int(torch.argmax(p_comb).item())
-            prob   = float(torch.max(p_comb).item())
-
-            if FUSE_STRATEGY == "boost":
-                prob = fuse_multimodal_score_boost(prob, float(v_scores[i]))
-
-            out_cls.append(cls_id); out_prob.append(prob)
-
-        return out_cls, out_prob
-
     # ---- propuestas OCR + refinado visual (SIN exclusiones) ----
-    def _proposals(self, rgb: np.ndarray) -> List[Tuple[BBox, BBox, str, float]]:
-        """
-        Devuelve lista de (final_box, ocr_box, text, visual_score)
-        - text: bloque OCR limpio (con relajo numérico).
-        - final_box: contenedor visual refinado; si no hay apoyo, bbox OCR.
-        - visual_score: 0..1 (calidad del apoyo visual).
-        """
-        H, W = rgb.shape[:2]
-        data = ocr_full_words(rgb)
-        words = _extract_words(data)
-        if not words:
-            return []
-        lines  = _group_words_to_lines(words)
-        blocks = _group_lines_to_blocks(lines)
-        results=[]
-
-        for bb, txt, ws in blocks:
-            t_clean, ok, _ = clean_text(txt)
-            if not (ALLOW_NO_TEXT or ok):
-                continue
-
-            # Refinado visual (apoyo)
-            ref = VisualContextRefiner(rgb).refine(bb)
-            final_box = ref.box
-            vscore    = float(ref.score)
-
-            # Filtrado geométrico suave (sólo extremos patológicos)
-            if not _container_ok((W,H), final_box, bb):
-                final_box = _clip_box(bb, W, H)  # fallback a OCR
-                vscore    = 0.0
-
-            results.append((final_box, _clip_box(bb,W,H), t_clean, vscore))
-
-        if DEBUG_OCR_PRINTS:
-            print(f"[live] palabras:{len(words)} líneas:{len(lines)} bloques:{len(blocks)} → props:{len(results)}")
-        return results
-
     # ---- umbralado por clase ----
-    def _passes_threshold(self, label: str, cls_id: int, prob: float) -> bool:
-        thr = _thr_for_label(label, cls_id)
-        return float(prob) >= float(thr)
-
     # ---- bucle principal ----
     def run(self):
         while not self._stop:
@@ -809,41 +827,27 @@ class VigilanceThread(QThread):
             try:
                 pil, rgb = self._grab()
                 t2 = time.perf_counter()
-                props = self._proposals(rgb)
+                props = generate_proposals(rgb, getattr(self, "_exclusion_boxes", None))
                 t_props = (time.perf_counter()-t2)*1000.0
 
                 if not props:
                     elapsed = (time.perf_counter()-t_all)*1000.0
                     if self._perf:
-                        data={'elapsed_ms':round(elapsed,3),
-                              'steps_ms':{'props':round(t_props,3)},
-                              'counts':{'rois_total':0,'final':0}}
-                        if mon is not None: mon.stop(); data['resources']=mon.summary()
-                        PerfLogger.log_event('live_iteration', data, extra={'mode':'LIVE','empty':True})
-                    self.result_ready.emit({'result':(pil, []), 'elapsed':int(elapsed)})
+                        data={"elapsed_ms":round(elapsed,3),
+                              "steps_ms":{"props":round(t_props,3)},
+                              "counts":{"rois_total":0,"final":0}}
+                        if mon is not None: mon.stop(); data["resources"]=mon.summary()
+                        PerfLogger.log_event("live_iteration", data, extra={"mode":"LIVE","empty":True})
+                    self.result_ready.emit({"result":(pil, []), "elapsed":int(elapsed)})
                     time.sleep(self._interval_ms/1000.0); continue
 
-                # Clasificamos usando ambos recortes (visual+ocr)
-                keep_boxes=[b for b,_,_,_ in props]           # visual (refinado o fallback)
-                ocr_boxes =[b for _,b,_,_ in props]
-                keep_texts=[t for _,_,t,_ in props]
-                vis_scores=[s for _,_,_,s in props]
-
-                crops_vis=[self._to_tensor(self._crop(rgb,b)) for b in keep_boxes]
-                crops_ocr=[self._to_tensor(self._crop(rgb,b)) for b in ocr_boxes]
-
                 t3 = time.perf_counter()
-                cls_ids, probs = self._classify_dual(crops_vis, crops_ocr, keep_texts, vis_scores)
+                cls_ids, probs, fallback = classify_proposals(self._model, rgb, props, DEVICE, self._use_amp)
+                if fallback:
+                    self._use_amp = False
                 t_cls = (time.perf_counter()-t3)*1000.0
 
-                # Umbralado por clase antes de NMS (limpia ruido)
-                prelim=[]
-                for i,(b,txt) in enumerate(zip(keep_boxes, keep_texts)):
-                    label = LABELS.get(int(cls_ids[i]), f"{cls_ids[i]}")
-                    prob  = float(probs[i])
-                    if self._passes_threshold(label, int(cls_ids[i]), prob):
-                        prelim.append((b, label, prob, txt))
-
+                prelim = apply_thresholds(props, cls_ids, probs)
                 if not prelim:
                     elapsed = (time.perf_counter()-t_all)*1000.0
                     if self._perf:
