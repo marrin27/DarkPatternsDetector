@@ -22,20 +22,20 @@ Intrusive pop-ups · Trick wording · Visual interference · Preselection · Fak
 ## How it works
 
 1. **Capture** the primary screen.
-2. **OCR** the full frame with Tesseract (English and Spanish), then group words into lines and text blocks. Each valid block is a candidate region.
+2. **OCR** the full frame with Tesseract (English and Spanish), then group words into lines and text blocks. Each valid block is a candidate region. If a trained region detector is present (`detector.pth`), a Faster R-CNN adds regions the OCR did not propose, such as elements without text.
 3. **Visual refinement:** edge snapping and MSER look for the visual container around each block.
 4. **Classification:** each region is classified from two crops (text box and container). An EfficientNet-B0 image encoder is combined with a multilingual BERT text encoder, and both predictions are weighted by how reliable the container is.
 5. **Filtering:** confidence threshold and non-maximum suppression. Vigilance mode also applies temporal stability across frames.
 
-Text drives the detection, so elements without readable text are not detected.
+Without `detector.pth`, text drives the detection, so elements without readable text are not detected.
 
 ## Requirements
 
 - Windows 10 or 11
 - Python 3.11
 - [Tesseract OCR](https://github.com/UB-Mannheim/tesseract/wiki) with the `eng` and `spa` language data
-- The trained model weights (`model.pth`), **not included in this repository**
-- An internet connection on first run, to download the pretrained backbones (`bert-base-multilingual-cased`, EfficientNet-B0 and Faster R-CNN)
+- The trained classifier weights (`model.pth`), **not included in the source tree**
+- An internet connection on first run, to download the pretrained backbones (`bert-base-multilingual-cased` and EfficientNet-B0; training the detector also downloads Faster R-CNN)
 
 A CUDA GPU is used when available; otherwise the app runs on CPU.
 
@@ -57,7 +57,8 @@ Then:
    tesseract\tessdata\spa.traineddata
    ```
 
-2. **Model:** place `model.pth` in the project root, or set the `DP_MODEL` environment variable to its path. Without it, Audit mode does not start and Vigilance mode runs with an untrained classifier, so its results are meaningless.
+2. **Classifier:** download `model.pth` from the [Releases](../../releases) page and place it in the project root, or set the `DP_MODEL` environment variable to its path. Without it, Audit mode does not start and Vigilance mode runs with an untrained classifier, so its results are meaningless.
+3. **Region detector (optional):** place `detector.pth` in the project root, or set `DP_DETECTOR`. You can train it yourself (see [training/](training/README.md)). It adds a noticeable delay on CPU.
 
 ## Usage
 
@@ -95,6 +96,7 @@ The main settings are in `config/constants.py`.
 | `NMS_IOU` | Overlap threshold for removing duplicate boxes |
 | `OCR_MIN_WORD_CONF` | Minimum OCR confidence per word |
 | `TESSERACT_LANGS` | OCR languages |
+| `DETECTOR_SCORE_THR` | Minimum score of a Faster R-CNN region |
 | `STABILITY_MIN_HITS` | Frames a detection must persist in Vigilance mode (very confident ones pass at once) |
 | `MAX_DETECTIONS` | Session limit |
 
@@ -108,20 +110,22 @@ python -m tools.perf_summary
 
 ## Building an executable
 
-`app.py` is the PyInstaller spec file. Copy it with the `.spec` extension and build:
+`DarkPatternDetector.spec` is the PyInstaller spec file:
 
 ```powershell
 pip install pyinstaller
-copy app.py app.spec
-pyinstaller app.spec
+pyinstaller DarkPatternDetector.spec
 ```
+
+The result is in `dist\DarkPatternDetector\`; distribute the whole folder. `model.pth`, `detector.pth` and `tesseract\` are bundled if they are in the project root when you build. The pretrained backbones are still downloaded on first run.
 
 ## Project structure
 
 ```
 ├─ main.py                  # Entry point
-├─ model.py                 # Multimodal classifier
-├─ app.py                   # PyInstaller spec
+├─ model.py                 # Multimodal classifier and region detector
+├─ DarkPatternDetector.spec # PyInstaller spec
+├─ training/                # Training scripts and annotations
 ├─ config/
 │  ├─ constants.py          # Settings, labels and UI constants
 │  └─ ocr_setup.py          # Tesseract configuration
@@ -143,9 +147,9 @@ pyinstaller app.spec
 
 This is an academic prototype. Detections are automatic predictions: it can miss dark patterns and flag legitimate elements. A detection is not evidence that a company is acting unlawfully. Only the primary monitor is analysed.
 
-## Not included
+## Training
 
-The training code, the dataset and the model weights are not part of this repository.
+The training scripts and the box annotations are in [training/](training/README.md). The screenshots are not included.
 
 ## Licence
 

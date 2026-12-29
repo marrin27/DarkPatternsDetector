@@ -30,7 +30,6 @@ PERF_DIR: str = "build/perf_logs"
 # ============================================================
 # DETECTION AND CLASSIFICATION
 # ============================================================
-CONFIDENCE_THRESHOLD: float = 0.0
 NMS_IOU: float = 0.25
 
 LABELS = {
@@ -88,7 +87,6 @@ class DetectionMode(Enum):
 # DETECTION AND OCR PARAMETERS
 # ============================================================
 MAX_DETECTIONS: int = 100
-DOWNSCALE_FOR_DETECT: float = 0.9
 TESSERACT_TIMEOUT_PER_ROI: float = 10
 
 TESSERACT_LANGS: str = "eng+spa"
@@ -115,6 +113,10 @@ TEXT_LINE_MAX_HGAP: int = 24
 # NMS and fusion
 # ============================================================
 ALLOW_NO_TEXT: bool = False
+
+# Region detector (Faster R-CNN). Only used when detector.pth is present.
+DETECTOR_SCORE_THR: float = 0.50   # minimum score of a detector box
+DETECTOR_DUP_IOU:   float = 0.50   # above this, the OCR block already covers it
 OCR_MIN_WORD_CONF: float = 0.72
 MM_SCORE_WEIGHT: float = 1.0
 VISUAL_CUES_WEIGHT: float = 0.0

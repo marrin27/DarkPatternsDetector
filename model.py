@@ -1,15 +1,41 @@
 # model.py
 # -*- coding: utf-8 -*-
 from __future__ import annotations
+import os
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-import torchvision
 from torchvision.models import efficientnet_b0, EfficientNet_B0_Weights
+from torchvision.models.detection import FasterRCNN, FasterRCNN_ResNet50_FPN_Weights
+from torchvision.models.detection._utils import overwrite_eps
+from torchvision.models.detection.backbone_utils import resnet_fpn_backbone
+from torchvision.models.detection.faster_rcnn import FastRCNNPredictor
+from torchvision.ops.misc import FrozenBatchNorm2d
 from transformers import AutoModel, AutoTokenizer  # Supports BERT/mBERT/XLM-R
+from config.constants import DETECTOR_SCORE_THR
 
 
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+
+def build_region_detector(pretrained: bool = True):
+    """Class-agnostic Faster R-CNN (ResNet50-FPN): background vs. candidate region.
+
+    With pretrained=True it starts from COCO weights (for training). The class of
+    each region is decided afterwards by the multimodal classifier.
+    """
+    # Same architecture with and without pretrained weights, so that detector.pth
+    # loads exactly as it was trained (frozen batch norm, as in the COCO model).
+    backbone = resnet_fpn_backbone(backbone_name="resnet50", weights=None,
+                                   norm_layer=FrozenBatchNorm2d, trainable_layers=3)
+    model = FasterRCNN(backbone, num_classes=91, min_size=640, max_size=1088)
+    if pretrained:
+        model.load_state_dict(FasterRCNN_ResNet50_FPN_Weights.COCO_V1.get_state_dict(
+            progress=True, check_hash=True))
+    overwrite_eps(model, 0.0)
+    in_features = model.roi_heads.box_predictor.cls_score.in_features
+    model.roi_heads.box_predictor = FastRCNNPredictor(in_features, 2)
+    return model
 
 class MultimodalFasterRCNN_EfficientB0(nn.Module):
     """Per-REGION (ROI) multimodal classifier: cropped image + OCR text.
@@ -21,18 +47,12 @@ class MultimodalFasterRCNN_EfficientB0(nn.Module):
         self,
         num_classes: int,
         text_model_name: str = "bert-base-multilingual-cased",
-        init_detector: bool = False,
         text_dropout_p: float = 0.10,
         text_max_len: int = 128
     ):
         super().__init__()
-        # (Optional) detector for full-image audit (not used in ROI training)
+        # Optional region detector (Faster R-CNN), attached with load_detector()
         self.detector = None
-        if init_detector:
-            self.detector = torchvision.models.detection.fasterrcnn_resnet50_fpn(
-                weights=torchvision.models.detection.FasterRCNN_ResNet50_FPN_Weights.DEFAULT
-            )
-            self.detector.eval()
 
         # ===== Visual branch: EfficientNet-B0 =====
         backbone = efficientnet_b0(weights=EfficientNet_B0_Weights.IMAGENET1K_V1)
@@ -93,12 +113,28 @@ class MultimodalFasterRCNN_EfficientB0(nn.Module):
             nn.Linear(512, num_classes)
         )
 
-    @torch.no_grad()
-    def forward(self, images):
-        # forward is only used if init_detector=True (full-image detection)
-        if self.detector is None:
-            raise RuntimeError("Detector not initialised. Pass init_detector=True if you need it.")
-        return self.detector(images)
+    def load_detector(self, path: str) -> bool:
+        """Attach a detector trained with training/train_detector.py, if the file exists."""
+        if not path or not os.path.isfile(path):
+            return False
+        detector = build_region_detector(pretrained=False)
+        detector.load_state_dict(torch.load(path, map_location="cpu"))
+        self.detector = detector.to(next(self.mm_head.parameters()).device).eval()
+        return True
+
+    @property
+    def region_detector(self):
+        """detect() if a detector is loaded, otherwise None."""
+        return self.detect if self.detector is not None else None
+
+    @torch.inference_mode()
+    def detect(self, rgb, score_thr: float = DETECTOR_SCORE_THR) -> list:
+        """Candidate boxes (x1, y1, x2, y2) in an RGB uint8 array."""
+        dev = next(self.detector.parameters()).device
+        image = torch.from_numpy(rgb.copy()).permute(2, 0, 1).float().to(dev) / 255.0
+        out = self.detector([image])[0]
+        keep = out["scores"] >= score_thr
+        return [tuple(int(round(v)) for v in box) for box in out["boxes"][keep].tolist()]
 
     def _encode_crops(self, crops_tensor: torch.Tensor) -> torch.Tensor:
         # Extract visual features and average them spatially

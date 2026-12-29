@@ -1,4 +1,4 @@
-# PyInstaller spec for DarkPatterns (one-dir)
+# PyInstaller spec for DarkPatternDetector (one-dir)
 # - Keeps heavy libraries uncompressed (fast startup).
 # - Includes Tesseract binaries/data when present.
 # - Uses the same icon for the executable and the app (assets/DP_icon.ico).
@@ -62,16 +62,10 @@ if assets_dir.is_dir():
             dest = Path("assets") / rel.parent
             datas.append((str(item), str(dest)))
 
-# --- Fonts/resources for reports ---
-report_dir = PROJ / "report"
-if report_dir.is_dir():
-    for font in report_dir.glob("*.ttf"):
-        datas.append((str(font), "report"))
-
-# --- Model checkpoint (if it sits next to the project) ---
-model_pth = PROJ / "model.pth"
-if model_pth.is_file():
-    datas.append((str(model_pth), "."))
+# --- Model weights (bundled if they sit next to the project) ---
+for weights in ("model.pth", "detector.pth"):
+    if (PROJ / weights).is_file():
+        datas.append((str(PROJ / weights), "."))
 
 # --- Local Hugging Face cache/downloads (optional) ---
 hf_root = PROJ / "hf_models"
@@ -90,6 +84,8 @@ def _include_tesseract_tree(base: Path):
     if exe.is_file():
         # Placed in the "tesseract" subfolder, where configure_tesseract() will find it
         binaries.append((str(exe), "tesseract"))
+        for dll in base.glob("*.dll"):
+            binaries.append((str(dll), "tesseract"))
     tessdata = base / "tessdata"
     if tessdata.is_dir():
         for file in tessdata.rglob("*"):
@@ -156,7 +152,7 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,
-    name="DarkPatterns",
+    name="DarkPatternDetector",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -174,5 +170,5 @@ coll = COLLECT(
     strip=False,
     upx=False,
     upx_exclude=[],
-    name="DarkPatterns",
+    name="DarkPatternDetector",
 )

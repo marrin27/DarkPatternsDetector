@@ -21,6 +21,7 @@
 *.tiff
 *.gif
 *.spec
+!DarkPatternDetector.spec
 # =======================
 # Data folders
 # =======================
@@ -56,3 +57,10 @@ env/
 *.pth
 
 DPdetector/
+
+# =======================
+# Training
+# =======================
+!training/annotations.json
+training/images/
+runs/

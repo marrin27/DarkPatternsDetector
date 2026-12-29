@@ -14,14 +14,14 @@ If the GUI covers content, it is accepted as is, without masking or discarding.
 
 from __future__ import annotations
 from dataclasses import dataclass
-from typing import List, Tuple, Optional, Dict
+from typing import Callable, List, Tuple, Optional, Dict
 import threading, time, re, unicodedata
 
 import numpy as np
 import cv2
 import torch
 import mss
-from PIL import Image
+from PIL import Image, ImageOps
 from PyQt6.QtCore import QThread, pyqtSignal, pyqtSlot
 import pytesseract
 
@@ -59,7 +59,6 @@ ALLOW_NO_TEXT             = C.ALLOW_NO_TEXT
 
 # OCR
 TESSERACT_TIMEOUT_PER_ROI = C.TESSERACT_TIMEOUT_PER_ROI
-DOWNSCALE_FOR_DETECT      = C.DOWNSCALE_FOR_DETECT
 TESSERACT_LANGS           = C.TESSERACT_LANGS
 TESSERACT_OEM             = C.TESSERACT_OEM
 TESSERACT_PSM             = C.TESSERACT_PSM
@@ -88,6 +87,7 @@ OCR_NUMERIC_MIN_LEN       = C.OCR_NUMERIC_MIN_LEN
 
 # Visual (original)
 NMS_IOU                   = C.NMS_IOU
+DETECTOR_DUP_IOU          = C.DETECTOR_DUP_IOU
 IMAGE_CROP_SIZE           = C.IMAGE_CROP_SIZE
 VIS_SEARCH_PAD_FACTOR     = C.VIS_SEARCH_PAD_FACTOR
 EDGE_STRIP_PX             = C.EDGE_STRIP_PX
@@ -592,15 +592,39 @@ def _crop(rgb: np.ndarray, box: BBox) -> np.ndarray:
         return np.zeros((0, 0, 3), dtype=np.uint8)
     return rgb[y1:y2, x1:x2, :]
 
-def _to_tensor(rgb: np.ndarray) -> torch.Tensor:
-    res = cv2.resize(rgb, (IMAGE_CROP_SIZE, IMAGE_CROP_SIZE), interpolation=cv2.INTER_LINEAR)
-    return torch.from_numpy(res).permute(2, 0, 1).float() / 255.0
+_IMAGENET_MEAN = torch.tensor([0.485, 0.456, 0.406]).view(3, 1, 1)
+_IMAGENET_STD  = torch.tensor([0.229, 0.224, 0.225]).view(3, 1, 1)
 
-def generate_proposals(rgb: np.ndarray, exclusion_boxes: Optional[List[BBox]] = None) -> List[Tuple[BBox, BBox, str, float]]:
+def _to_tensor(rgb: np.ndarray) -> torch.Tensor:
+    """Preprocess a crop the same way as validation in training/region_dataset.py."""
+    if rgb.size == 0:
+        return torch.zeros(3, IMAGE_CROP_SIZE, IMAGE_CROP_SIZE)
+    img = ImageOps.autocontrast(Image.fromarray(np.ascontiguousarray(rgb)))
+    img = img.resize((IMAGE_CROP_SIZE, IMAGE_CROP_SIZE), Image.Resampling.BILINEAR)
+    x = torch.from_numpy(np.array(img)).permute(2, 0, 1).float() / 255.0
+    return (x - _IMAGENET_MEAN) / _IMAGENET_STD
+
+def _text_inside(words: List[OCRWord], box: BBox) -> str:
+    """OCR text of the words whose centre falls inside the box."""
+    x1, y1, x2, y2 = box
+    inside = [w for w in words
+              if x1 <= (w.bbox[0] + w.bbox[2]) / 2 <= x2
+              and y1 <= (w.bbox[1] + w.bbox[3]) / 2 <= y2]
+    lines = _group_words_to_lines(inside)
+    return " ".join(w.text for line in lines for w in sorted(line, key=lambda w: w.bbox[0]))
+
+def generate_proposals(
+    rgb: np.ndarray,
+    exclusion_boxes: Optional[List[BBox]] = None,
+    detector: Optional[Callable[[np.ndarray], List[BBox]]] = None,
+) -> List[Tuple[BBox, BBox, str, float]]:
+    """Candidate regions as (container box, text box, text, visual score).
+
+    OCR text blocks come first. If a trained region detector is given, its boxes
+    that do not overlap an OCR block are added, even if they contain no text.
+    """
     data = ocr_full_words(rgb)
     words = _extract_words(data)
-    if not words:
-        return []
     lines = _group_words_to_lines(words)
     blocks = _group_lines_to_blocks(lines)
     W, H = rgb.shape[1], rgb.shape[0]
@@ -628,6 +652,15 @@ def generate_proposals(rgb: np.ndarray, exclusion_boxes: Optional[List[BBox]] = 
             final_box = _clip_box(bb, W, H)
             vscore = 0.0
         results.append((final_box, _clip_box(bb, W, H), clean_txt, vscore))
+    if detector is not None:
+        for det_box in detector(rgb):
+            box = _clip_box(det_box, W, H)
+            if _area(box) == 0 or intersects_exclusion(box):
+                continue
+            if any(iou(box, r[0]) >= DETECTOR_DUP_IOU for r in results):
+                continue
+            clean_txt, ok, _ = clean_text(_text_inside(words, box))
+            results.append((box, box, clean_txt if ok else "", 0.0))
     if DEBUG_OCR_PRINTS:
         print(f"[live] words:{len(words)} lines:{len(lines)} blocks:{len(blocks)} -> props:{len(results)}")
     return results
@@ -777,7 +810,6 @@ class VigilanceThread(QThread):
         self._wake = threading.Event()
         self._sct: Optional[mss.mss] = None
         self._use_amp = torch.cuda.is_available() and (str(DEVICE).startswith("cuda"))
-        self._downscale = float(DOWNSCALE_FOR_DETECT)
         self._exclusion_boxes: List[BBox] = []
         self._stable = StableFilter()
         try: configure_tesseract(strict=True)
@@ -823,7 +855,8 @@ class VigilanceThread(QThread):
             try:
                 pil, rgb = self._grab()
                 t2 = time.perf_counter()
-                props = generate_proposals(rgb, getattr(self, "_exclusion_boxes", None))
+                props = generate_proposals(rgb, getattr(self, "_exclusion_boxes", None),
+                                           detector=getattr(self._model, "region_detector", None))
                 t_props = (time.perf_counter()-t2)*1000.0
 
                 if not props:
@@ -850,8 +883,8 @@ class VigilanceThread(QThread):
                         data={'elapsed_ms':round(elapsed,3),
                               'steps_ms':{'props':round(t_props,3),'classify':round(t_cls,3)},
                               'counts':{'rois_total':len(props),'final':0}}
-                    if mon is not None: mon.stop(); data['resources']=mon.summary()
-                    PerfLogger.log_event('live_iteration', data, extra={'mode':'LIVE','empty_thr':True})
+                        if mon is not None: mon.stop(); data['resources']=mon.summary()
+                        PerfLogger.log_event('live_iteration', data, extra={'mode':'LIVE','empty_thr':True})
                     self.result_ready.emit({'result':(pil, []), 'elapsed':int(elapsed)})
                     time.sleep(self._interval_ms/1000.0); continue
 

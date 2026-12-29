@@ -39,7 +39,7 @@ from inference.vigilance_thread import VigilanceThread
 from .components import DetectionBox, DraggableMenu, CustomTooltip
 from report.report_thread import ReportThread
 from inference.audit_worker import AuditQueueWorker
-from utils.resources import resource_path as _res
+from utils.resources import resource_path as _res, find_detector_checkpoint
 
 def _log(msg: str):
     print(f"[overlay] {msg}")
@@ -860,14 +860,14 @@ class OverlayGraphicsView(QGraphicsView):
             _log(f"Checkpoint suggests vocab_size={inferred_vocab} → using '{text_model_name}'")
 
         self.model = MultimodalFasterRCNN_EfficientB0(
-            num_classes=15, text_model_name=text_model_name, init_detector=True
+            num_classes=15, text_model_name=text_model_name
         ).to(self.device)
 
         if ckpt_sd is None:
             QMessageBox.warning(self, "Checkpoint not found",
                                 f"No checkpoint found at:\n{os.path.abspath(self.checkpoint_path)}\n"
                                 "The model will use default weights.")
-            self.model.eval(); return
+            self.model.eval(); self._load_region_detector(); return
 
         sd_raw = {_strip(k): v for k, v in ckpt_sd.items()}
         remap = [
@@ -895,6 +895,15 @@ class OverlayGraphicsView(QGraphicsView):
         missing, unexpected = self.model.load_state_dict(filtered_sd, strict=False)
         _log(f"Checkpoint loaded (missing={len(missing)}, unexpected={len(unexpected)})")
         self.model.eval()
+        self._load_region_detector()
+
+    def _load_region_detector(self):
+        """Attach the optional Faster R-CNN region detector (detector.pth)."""
+        try:
+            if self.model.load_detector(find_detector_checkpoint()):
+                _log("Region detector (Faster R-CNN) loaded")
+        except Exception as e:
+            QMessageBox.warning(self, "Error loading the detector", str(e))
 
     # ---------- LIVE results ----------
     def on_detections_ready(self, data):

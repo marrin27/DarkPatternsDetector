@@ -9,6 +9,13 @@ import sys
 import warnings
 from pathlib import Path
 
+# A windowed executable (PyInstaller, console=False) has no stdout/stderr, and
+# the progress bars shown while downloading models would crash without them.
+if sys.stdout is None:
+    sys.stdout = open(os.devnull, "w", encoding="utf-8")
+if sys.stderr is None:
+    sys.stderr = open(os.devnull, "w", encoding="utf-8")
+
 # --- [1] (Windows) AppUserModelID so the taskbar does not use a generic icon ---
 try:
     if os.name == "nt":
@@ -56,9 +63,9 @@ def main():
     app = QApplication(sys.argv)
 
     # --- [3] Single icon ---
-    icon_rel = "assets/DP_icon.ico"          # same name as in app.py (PyInstaller spec)
-    icon_file = Path(icon_rel)
-    app_icon = QIcon(resource_path(icon_rel)) if icon_file.exists() else QIcon()
+    icon_rel = "assets/DP_icon.ico"          # same name as in DarkPatternDetector.spec
+    icon_file = Path(resource_path(icon_rel))
+    app_icon = QIcon(str(icon_file)) if icon_file.exists() else QIcon()
 
     # Application / Qt window icon
     if not app_icon.isNull():
@@ -98,5 +105,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-    
-"hola".split

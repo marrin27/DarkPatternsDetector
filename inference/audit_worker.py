@@ -35,6 +35,7 @@ NMS_IOU                   = C.NMS_IOU
 from config.ocr_setup import configure_tesseract
 from model import MultimodalFasterRCNN_EfficientB0
 from utils.perf import perf_enabled, ResourceMonitor, PerfLogger
+from utils.resources import find_detector_checkpoint
 
 class AuditQueueWorker(QObject):
     """Processes queued images and emits:
@@ -67,7 +68,7 @@ class AuditQueueWorker(QObject):
 
     @pyqtSlot()
     def start_worker(self):
-        """Initialise Tesseract and the multimodal model (detector ON)."""
+        """Initialise Tesseract and the multimodal model."""
         if self._started:
             return
         try:
@@ -86,17 +87,17 @@ class AuditQueueWorker(QObject):
         if self._model is None:
             self._model = MultimodalFasterRCNN_EfficientB0(
                 num_classes=self.num_classes,
-                text_model_name=self.text_model_name,
-                init_detector=True
+                text_model_name=self.text_model_name
             )
             self._safe_load_checkpoint(self.checkpoint_path)
+            # After the classifier checkpoint, so it cannot overwrite the detector
+            self._model.load_detector(find_detector_checkpoint())
         try:
             self._model = self._model.to(self.device)
         except Exception:
             self.device = torch.device("cpu")
             self._model = self._model.to(self.device)
         self._model.eval()
-        self._tune_detector_for_recall()
         self._use_amp = torch.cuda.is_available() and (str(self.device).startswith("cuda"))
 
     def _safe_load_checkpoint(self, path: str):
@@ -117,29 +118,6 @@ class AuditQueueWorker(QObject):
             nk = k[7:] if k.startswith("module.") else k
             new_sd[nk] = v
         self._model.load_state_dict(new_sd, strict=False)
-
-    def _tune_detector_for_recall(self):
-        """Relax RPN/ROIHeads to favour recall."""
-        det = getattr(self._model, "detector", None) or self._model
-        try:
-            roi = getattr(det, "roi_heads", None)
-            if roi is not None:
-                if hasattr(roi, "score_thresh"):        roi.score_thresh = 0.0
-                if hasattr(roi, "nms_thresh"):           roi.nms_thresh = 0.9
-                if hasattr(roi, "detections_per_img"):   roi.detections_per_img = 300
-            rpn = getattr(det, "rpn", None)
-            if rpn is not None:
-                for attr in ("pre_nms_top_n", "post_nms_top_n"):
-                    if hasattr(rpn, attr) and isinstance(getattr(rpn, attr), dict):
-                        getattr(rpn, attr)["training"] = 4000
-                        getattr(rpn, attr)["testing"]  = 2000
-                if hasattr(rpn, "pre_nms_top_n_train"):  rpn.pre_nms_top_n_train  = 4000
-                if hasattr(rpn, "pre_nms_top_n_test"):   rpn.pre_nms_top_n_test   = 4000
-                if hasattr(rpn, "post_nms_top_n_train"): rpn.post_nms_top_n_train = 2000
-                if hasattr(rpn, "post_nms_top_n_test"):  rpn.post_nms_top_n_test  = 2000
-                if hasattr(rpn, "nms_thresh"):           rpn.nms_thresh = 0.9
-        except Exception:
-            pass
 
     @pyqtSlot()
     def start(self):  # alias
@@ -231,7 +209,7 @@ class AuditQueueWorker(QObject):
         t_all = __import__("time").perf_counter()
 
         t_props_start = __import__("time").perf_counter()
-        props = generate_proposals(rgb)
+        props = generate_proposals(rgb, detector=self._model.region_detector)
         t_props = (__import__("time").perf_counter() - t_props_start) * 1000.0
         if not props:
             elapsed_ms = (__import__("time").perf_counter() - t_all) * 1000.0
