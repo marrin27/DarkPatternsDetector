@@ -11,9 +11,17 @@ Scripts and annotations used to train the models of DarkPatternDetector. The app
 
 ## Images
 
-The screenshots are **not included**: they show third-party websites and their redistribution rights are not ours to grant. The set started from a public dataset and was then extended and pruned by the author.
+The screenshots are **not included**: they show third-party websites and their redistribution rights are not ours to grant. The set is based on a public dataset (see [Data source and licence](#data-source-and-licence)).
 
 To train, put the images in `training/images/`, with the file names listed in `annotations.json`, or pass `--image_root`.
+
+## Data source and licence
+
+Based on [dark pattern _visual detection](https://universe.roboflow.com/syd-help/dark-pattern-_visual-detection) by **syd help** (Roboflow Universe, 2023), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+
+Changes made by the author of this project: images were added and removed, and bounding boxes were added, modified and deleted. Each box also carries one of the 15 categories below and its OCR text.
+
+`annotations.json` is shared under CC BY 4.0, not under the MIT licence of the source code. The licence does not grant rights over the third-party content shown in the screenshots.
 
 ## Annotation format
 

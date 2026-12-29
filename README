@@ -51,7 +51,7 @@ Then:
 
 1. **Tesseract:** install it and copy the installation folder into the project root as `tesseract\`, so that these exist:
 
-   ```
+   ```text
    tesseract\tesseract.exe
    tesseract\tessdata\eng.traineddata
    tesseract\tessdata\spa.traineddata
@@ -121,7 +121,7 @@ The result is in `dist\DarkPatternDetector\`; distribute the whole folder. `mode
 
 ## Project structure
 
-```
+```text
 ├─ main.py                  # Entry point
 ├─ model.py                 # Multimodal classifier and region detector
 ├─ DarkPatternDetector.spec # PyInstaller spec
@@ -149,7 +149,7 @@ This is an academic prototype. Detections are automatic predictions: it can miss
 
 ## Training
 
-The training scripts and the box annotations are in [training/](training/README.md). The screenshots are not included.
+The training scripts and the box annotations are in [training/](training/README.md). The screenshots are not included. The data is based on a [CC BY 4.0 dataset](training/README.md#data-source-and-licence).
 
 ## Licence
 
