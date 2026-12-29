@@ -1,2 +1,2 @@
-# Utilidades compartidas
+# Shared utilities
 

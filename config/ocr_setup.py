@@ -1,5 +1,5 @@
-"""Configuración robusta de Tesseract (Windows/Linux) con rutas ASCII-seguras
-y SIN ventanas de consola en subprocesos (pytesseract).
+"""Robust Tesseract configuration (Windows/Linux) with ASCII-safe paths
+and NO console windows for subprocesses (pytesseract).
 """
 from __future__ import annotations
 import os, sys, shutil, tempfile, subprocess
@@ -8,7 +8,7 @@ from typing import Iterable, Dict, Optional, Tuple
 import pytesseract
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Utilidades básicas
+# Basic utilities
 # ─────────────────────────────────────────────────────────────────────────────
 def _is_windows() -> bool:
     return sys.platform.startswith("win")
@@ -52,7 +52,7 @@ def _to_short_path(path: Path) -> Optional[Path]:
 
 def _copy_tessdata_to_localappdata(tessdata_src: Path) -> Path:
     base = Path(os.environ.get("LOCALAPPDATA", tempfile.gettempdir()))
-    parent = base / "ClarusDP" / "tesseract"
+    parent = base / "DarkPatternDetector" / "tesseract"
     dst = parent / "tessdata"
     parent.mkdir(parents=True, exist_ok=True)
     if not dst.exists():
@@ -70,8 +70,8 @@ def _ensure_langs_available(tess_parent: Path, langs: Iterable[str]) -> None:
             missing.append(lang)
     if missing:
         raise RuntimeError(
-            "Faltan modelos en tessdata: " + ", ".join(missing) +
-            ". Colócalos en <TESSDATA_PREFIX>\\tessdata\\."
+            "Missing models in tessdata: " + ", ".join(missing) +
+            ". Place them in <TESSDATA_PREFIX>\\tessdata\\."
         )
 
 def _roots_candidates() -> list[Path]:
@@ -101,7 +101,7 @@ def _preserve_short_or_ascii(p: Path) -> str:
     return _strip_quotes_and_slashes(str(sp) if sp else ps)
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Parche UTF-8 y, sobre todo, PARCHE “SIN CONSOLA” para pytesseract
+# UTF-8 patch and, above all, the "NO CONSOLE" patch for pytesseract
 # ─────────────────────────────────────────────────────────────────────────────
 def _patch_utf8():
     mod = pytesseract.pytesseract
@@ -116,9 +116,8 @@ def _patch_utf8():
         mod.get_errors = _u  # type: ignore
 
 def _patch_pytesseract_no_console():
-    """
-    En Windows, fuerza a pytesseract a lanzar 'tesseract' SIN abrir ventana.
-    Sobrescribe get_subprocess_args() para añadir:
+    """On Windows, force pytesseract to launch 'tesseract' WITHOUT opening a window.
+    Overrides get_subprocess_args() to add:
       - startupinfo.dwFlags |= STARTF_USESHOWWINDOW
       - creationflags = CREATE_NO_WINDOW
     """
@@ -126,20 +125,20 @@ def _patch_pytesseract_no_console():
         return
     mod = pytesseract.pytesseract
 
-    # Guardar original si existe (algunas versiones no lo exponen).
+    # Keep the original if it exists (some versions do not expose it).
     _orig_get = getattr(mod, "get_subprocess_args", None)
 
     def _get_subprocess_args_no_console(*args, **kwargs):
-        # Base: tuberías estándar
+        # Base: standard pipes
         ret = {"stdin": subprocess.PIPE, "stdout": subprocess.PIPE, "stderr": subprocess.PIPE}
-        # Si la versión original aportaba algo más (p. ej. env), presérvalo
+        # Preserve anything else the original provided (e.g. env)
         if callable(_orig_get):
             try:
                 base = _orig_get(*args, **kwargs) or {}
                 ret.update(base)
             except Exception:
                 pass
-        # Forzar flags para no mostrar ventana
+        # Force flags so no window is shown
         si = subprocess.STARTUPINFO()
         si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
         ret["startupinfo"] = si
@@ -149,24 +148,23 @@ def _patch_pytesseract_no_console():
     mod.get_subprocess_args = _get_subprocess_args_no_console  # type: ignore
 
 # ─────────────────────────────────────────────────────────────────────────────
-# API pública
+# Public API
 # ─────────────────────────────────────────────────────────────────────────────
 def configure_tesseract(strict: bool = True,
                         required_langs: Iterable[str] = ("eng", "spa")
                         ) -> Dict[str, Optional[str]]:
-    """
-    Configura Tesseract empacado en el proyecto:
+    """Configure the Tesseract copy bundled with the project:
       ./tesseract/
         ├─ tesseract.exe
         └─ tessdata/
             └─ *.traineddata
 
-    IMPORTANTE: TESSDATA_PREFIX = ./tesseract   (el PADRE de 'tessdata')
+    IMPORTANT: TESSDATA_PREFIX = ./tesseract   (the PARENT of 'tessdata')
     """
     os.environ.setdefault("PYTHONUTF8", "1")
     os.environ.setdefault("PYTHONIOENCODING", "utf-8")
     _patch_utf8()
-    _patch_pytesseract_no_console()  # ← clave para evitar “flash” de consola
+    _patch_pytesseract_no_console()  # ← key to avoid the console "flash"
 
     info: Dict[str, Optional[str]] = {"cmd": None, "tessdata": None}
 
@@ -196,15 +194,15 @@ def configure_tesseract(strict: bool = True,
 
     if strict:
         raise RuntimeError(
-            "No se encontró la estructura tesseract/tessdata en el proyecto.\n"
-            "Asegura eng.traineddata y spa.traineddata en tesseract\\tessdata\\."
+            "The tesseract/tessdata structure was not found in the project.\n"
+            "Make sure eng.traineddata and spa.traineddata are in tesseract\\tessdata\\."
         )
     return info
 
 def build_tessdata_config() -> str:
     prefix = os.environ.get("TESSDATA_PREFIX", "")
     if not prefix:
-        raise RuntimeError("TESSDATA_PREFIX no está configurado; llama antes a configure_tesseract().")
+        raise RuntimeError("TESSDATA_PREFIX is not set; call configure_tesseract() first.")
     tess = Path(prefix) / "tessdata"
     return f"--tessdata-dir {_preserve_short_or_ascii(tess)}"
 
@@ -214,7 +212,7 @@ def print_effective_tesseract_setup():
     td = (Path(os.environ["TESSDATA_PREFIX"]) / "tessdata") if os.environ.get("TESSDATA_PREFIX") else None
     print("[tesseract/debug] tessdata_dir=", _preserve_short_or_ascii(td) if td else None)
 
-# Auto-bootstrap suave con rutas relativas
+# Soft auto-bootstrap with relative paths
 try:
     if not os.environ.get("TESSDATA_PREFIX"):
         configure_tesseract(strict=False)

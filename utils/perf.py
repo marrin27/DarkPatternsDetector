@@ -1,18 +1,17 @@
-"""
-Ligero utilitario de métricas y rendimiento para el proyecto.
+"""Lightweight metrics and performance utility for the project.
 
-- Recolecta CPU% y RAM (RSS) del proceso con psutil.
-- Recolecta memoria GPU (si torch.cuda está disponible; usa picos de PyTorch).
-- Facilita volcado JSONL por evento con medidas de tiempo y consumo.
+- Collects process CPU% and RAM (RSS) with psutil.
+- Collects GPU memory (if torch.cuda is available; uses PyTorch peaks).
+- Writes one JSONL line per event with timings and resource usage.
 
-Uso básico:
+Basic usage:
 
     from utils.perf import perf_enabled, ResourceMonitor, PerfLogger
 
     if perf_enabled():
         mon = ResourceMonitor().start()
     t0 = time.perf_counter()
-    # ... trabajo ...
+    # ... work ...
     elapsed_ms = (time.perf_counter() - t0) * 1000
     if perf_enabled():
         metrics = {"elapsed_ms": elapsed_ms, "steps": {...}, "counts": {...}}
@@ -32,16 +31,16 @@ from config import constants as C
 
 try:
     import psutil  # type: ignore
-except Exception:  # psutil puede no estar instalado aún
+except Exception:  # psutil may not be installed yet
     psutil = None  # type: ignore
 
 
 def perf_enabled() -> bool:
-    """Devuelve True si está activado el logging de rendimiento.
+    """Return True if performance logging is enabled.
 
-    Activación por:
+    Enabled by:
     - Env var `DP_PERF=1`
-    - o constante `PERF_LOG` en config.constants (si existe y es truthy)
+    - or the `PERF_LOG` constant in config.constants (if present and truthy)
     """
     if os.getenv("DP_PERF", "").strip() in ("1", "true", "True", "yes", "on"):
         return True
@@ -53,10 +52,10 @@ def _to_mb(x: float) -> float:
 
 
 class ResourceMonitor:
-    """Monitoriza consumo de CPU/RAM del proceso y memoria GPU (si disponible).
+    """Monitors process CPU/RAM usage and GPU memory (if available).
 
-    - Muestrea en un hilo cada `interval_sec`.
-    - Guarda medias y picos. Para GPU usa picos internos de PyTorch si hay CUDA.
+    - Samples in a thread every `interval_sec`.
+    - Stores averages and peaks. GPU uses PyTorch's internal peaks with CUDA.
     """
 
     def __init__(self, interval_sec: float = 0.2, device: Optional[str] = None) -> None:
@@ -95,13 +94,13 @@ class ResourceMonitor:
         self._stop.clear()
         self._samples.clear()
         self._start_t = time.perf_counter()
-        # Priming de cpu_percent para psutil
+        # Prime psutil's cpu_percent
         try:
             if self._proc is not None:
                 self._proc.cpu_percent(interval=None)
         except Exception:
             pass
-        # Reiniciar pico de memoria GPU si procede
+        # Reset the GPU memory peak if applicable
         try:
             if self._gpu_available():
                 import torch  # type: ignore
@@ -124,7 +123,7 @@ class ResourceMonitor:
                 except Exception:
                     sample["rss_bytes"] = 0.0
                     sample["cpu_percent"] = 0.0
-                # GPU memoria asignada (aprox actual)
+                # Allocated GPU memory (approx. current value)
                 try:
                     if self._gpu_available():
                         sample["gpu_alloc_bytes"] = self._gpu_allocated()
@@ -132,7 +131,7 @@ class ResourceMonitor:
                     pass
 
                 self._samples.append(sample)
-                # Espera activa con chequeo
+                # Active wait with check
                 self._stop.wait(self.interval)
 
         self._thr = threading.Thread(target=_loop, name="ResourceMonitor", daemon=True)
@@ -151,7 +150,7 @@ class ResourceMonitor:
                 pass
 
     def summary(self) -> dict:
-        """Agrega estadísticas básicas de las muestras recogidas."""
+        """Aggregate basic statistics of the collected samples."""
         n = max(1, len(self._samples))
         rss = [s.get("rss_bytes", 0.0) for s in self._samples]
         cpu = [s.get("cpu_percent", 0.0) for s in self._samples]
@@ -180,9 +179,9 @@ class ResourceMonitor:
 
 
 class PerfLogger:
-    """Logger JSONL thread-safe para eventos de rendimiento.
+    """Thread-safe JSONL logger for performance events.
 
-    Cada línea es un dict con:
+    Each line is a dict with:
       { ts, name, data: { ... }, extra: { ... } }
     """
 
@@ -193,7 +192,7 @@ class PerfLogger:
     def _ensure_path(cls) -> Path:
         if cls._log_path is not None:
             return cls._log_path
-        # Directorio configurable (centralizado en constants)
+        # Configurable directory (centralised in constants)
         base_dir = Path(C.PERF_DIR)
         base_dir.mkdir(parents=True, exist_ok=True)
         ts = time.strftime("%Y%m%d_%H%M%S")
@@ -218,5 +217,5 @@ class PerfLogger:
                 with open(path, "a", encoding="utf-8") as f:
                     f.write(line + "\n")
             except Exception:
-                # Evitar que el logging rompa el flujo principal
+                # Never let logging break the main flow
                 pass

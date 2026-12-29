@@ -22,12 +22,12 @@ from PyQt6.QtCore import QObject, pyqtSignal, pyqtSlot
 
 
 # =========================
-# Carga de constants
+# Load constants
 # =========================
 from config import constants as C
 from inference.vigilance_thread import generate_proposals, classify_proposals, apply_thresholds, nms
 
-# Dispositivos / etiquetas
+# Devices / labels
 DEVICE                    = C.DEVICE
 LABELS                    = C.LABELS
 NMS_IOU                   = C.NMS_IOU
@@ -37,8 +37,7 @@ from model import MultimodalFasterRCNN_EfficientB0
 from utils.perf import perf_enabled, ResourceMonitor, PerfLogger
 
 class AuditQueueWorker(QObject):
-    """
-    Procesa imágenes encoladas y emite:
+    """Processes queued images and emits:
       processed(seq_id:int, result: (PIL.Image, [ (box,label,score,text), ... ]))
     """
     processed   = pyqtSignal(int, object)
@@ -68,14 +67,14 @@ class AuditQueueWorker(QObject):
 
     @pyqtSlot()
     def start_worker(self):
-        """Inicializa Tesseract y el modelo multimodal (detector ON)."""
+        """Initialise Tesseract and the multimodal model (detector ON)."""
         if self._started:
             return
         try:
             configure_tesseract(strict=True)
             self._init_model()
         except Exception as e:
-            self.error.emit(f"Error inicializando auditoría: {e}")
+            self.error.emit(f"Error initialising audit: {e}")
             return
         self._stop = False
         self._consumer_thr = threading.Thread(target=self._consume_loop, name="AuditConsumer", daemon=True)
@@ -102,7 +101,7 @@ class AuditQueueWorker(QObject):
 
     def _safe_load_checkpoint(self, path: str):
         if not path or not os.path.isfile(path):
-            raise FileNotFoundError(f"Checkpoint no encontrado: {path}")
+            raise FileNotFoundError(f"Checkpoint not found: {path}")
         ckpt: Dict[str, Any] = torch.load(path, map_location="cpu")
         if isinstance(ckpt, dict):
             if "model" in ckpt and isinstance(ckpt["model"], dict):
@@ -112,7 +111,7 @@ class AuditQueueWorker(QObject):
             else:
                 sd = ckpt
         else:
-            raise ValueError("Formato de checkpoint no soportado")
+            raise ValueError("Unsupported checkpoint format")
         new_sd = {}
         for k, v in sd.items():
             nk = k[7:] if k.startswith("module.") else k
@@ -120,7 +119,7 @@ class AuditQueueWorker(QObject):
         self._model.load_state_dict(new_sd, strict=False)
 
     def _tune_detector_for_recall(self):
-        """Relaja RPN/ROIHeads (idéntico a tu versión previa)."""
+        """Relax RPN/ROIHeads to favour recall."""
         det = getattr(self._model, "detector", None) or self._model
         try:
             roi = getattr(det, "roi_heads", None)
@@ -175,7 +174,7 @@ class AuditQueueWorker(QObject):
             return self._pending
 
     # =========================
-    # Bucle de consumo
+    # Consumer loop
     # =========================
     def _consume_loop(self):
         while not self._stop:
@@ -212,7 +211,7 @@ class AuditQueueWorker(QObject):
                     self.queue_empty.emit()
 
     # =========================
-    # Paso 1) Detección (propuestas visuales)
+    # Step 1) Detection (visual proposals)
     # =========================
     @torch.inference_mode()
     def _crop(self, rgb: np.ndarray, b: C.BBox) -> np.ndarray:

@@ -1,10 +1,9 @@
-"""
-Pequeño sumario de logs de rendimiento (JSONL) generados por utils.perf.
+"""Small summary of the performance logs (JSONL) written by utils.perf.
 
-Uso:
-    python -m tools.perf_summary [ruta_jsonl]
+Usage:
+    python -m tools.perf_summary [jsonl_path]
 
-Si no se especifica ruta, toma el archivo más reciente en build/perf_logs/.
+If no path is given, the latest file in build/perf_logs/ is used.
 """
 from __future__ import annotations
 
@@ -41,19 +40,19 @@ def main(argv: list[str]) -> int:
     else:
         p = latest_log(Path("build") / "perf_logs") or Path()
     if not p.exists():
-        print("No se encontró archivo de log. Ejecuta con DP_PERF=1 la app.")
+        print("No log file found. Run the app with DP_PERF=1.")
         return 1
 
     evs = load_events(p)
     if not evs:
-        print("Log vacío.")
+        print("Empty log.")
         return 1
 
     names = {}
     for e in evs:
         names.setdefault(e.get("name", ""), []).append(e)
 
-    print(f"Resumen de {p}")
+    print(f"Summary of {p}")
     for name, lst in names.items():
         elapsed = [e.get("data", {}).get("elapsed_ms", 0.0) for e in lst]
         n = len(elapsed)

@@ -1,7 +1,7 @@
-# PyInstaller spec para DarkPatterns (one-dir)
-# - Mantiene librerías pesadas sin comprimir (arranque rápido).
-# - Incluye binarios/datos de Tesseract si están presentes.
-# - Unifica el icono del ejecutable con el usado por la app (assets/DP_icon.ico).
+# PyInstaller spec for DarkPatterns (one-dir)
+# - Keeps heavy libraries uncompressed (fast startup).
+# - Includes Tesseract binaries/data when present.
+# - Uses the same icon for the executable and the app (assets/DP_icon.ico).
 
 from pathlib import Path
 import os
@@ -15,7 +15,7 @@ block_cipher = None
 
 
 def _collect_pkg(name: str):
-    """Recoge datos/binarios/imports ocultos de un paquete si existen."""
+    """Collect a package's data/binaries/hidden imports, if any."""
     try:
         data, bins, hidden = collect_all(name)
         return list(data), list(bins), list(hidden)
@@ -24,14 +24,14 @@ def _collect_pkg(name: str):
 
 
 def _extend_from_pkg(name: str):
-    """Extiende las listas globales con el contenido del paquete."""
+    """Extend the global lists with the package contents."""
     data, bins, hidden = _collect_pkg(name)
     datas.extend(data)
     binaries.extend(bins)
     hiddenimports.extend(hidden)
 
 
-# PyInstaller 6.15 puede ejecutar el spec sin __file__ (p.ej., desde ruta tmp)
+# PyInstaller 6.15 may run the spec without __file__ (e.g. from a tmp path)
 _spec_file = globals().get("__file__")
 if _spec_file:
     PROJ = Path(_spec_file).resolve().parent
@@ -42,18 +42,18 @@ datas = []
 binaries = []
 hiddenimports = []
 
-# --- Paquetes que suelen necesitar recursos/datos en runtime ---
+# --- Packages that usually need resources/data at runtime ---
 for pkg in ("qtawesome", "PIL", "matplotlib", "sklearn", "mss", "fpdf"):
     _extend_from_pkg(pkg)
 
-# --- Paquetes con imports dinámicos: avisa a PyInstaller ---
+# --- Packages with dynamic imports: tell PyInstaller ---
 for pkg in ("cv2", "torch", "torchvision", "transformers", "tokenizers"):
     try:
         hiddenimports += collect_submodules(pkg)
     except Exception:
         pass
 
-# --- Activos de primer partido: assets/ -> assets/ dentro del dist ---
+# --- First-party assets: assets/ -> assets/ inside dist ---
 assets_dir = PROJ / "assets"
 if assets_dir.is_dir():
     for item in assets_dir.rglob("*"):
@@ -62,18 +62,18 @@ if assets_dir.is_dir():
             dest = Path("assets") / rel.parent
             datas.append((str(item), str(dest)))
 
-# --- Fuentes/recursos para informes ---
+# --- Fonts/resources for reports ---
 report_dir = PROJ / "report"
 if report_dir.is_dir():
     for font in report_dir.glob("*.ttf"):
         datas.append((str(font), "report"))
 
-# --- Checkpoint del modelo (si existe junto al proyecto) ---
+# --- Model checkpoint (if it sits next to the project) ---
 model_pth = PROJ / "model.pth"
 if model_pth.is_file():
     datas.append((str(model_pth), "."))
 
-# --- Caché/descargas locales de Hugging Face (opcional) ---
+# --- Local Hugging Face cache/downloads (optional) ---
 hf_root = PROJ / "hf_models"
 if hf_root.is_dir():
     for node in hf_root.rglob("*"):
@@ -83,12 +83,12 @@ if hf_root.is_dir():
             datas.append((str(node), str(dest)))
 
 
-# --- Incluir Tesseract local si está instalado o embebido ---
+# --- Include local Tesseract if installed or embedded ---
 def _include_tesseract_tree(base: Path):
-    """Incluye el ejecutable y tessdata dentro del bundle one-dir."""
+    """Include the executable and tessdata in the one-dir bundle."""
     exe = base / ("tesseract.exe" if os.name == "nt" else "tesseract")
     if exe.is_file():
-        # Lo colocamos en subcarpeta "tesseract" y lo localizará configure_tesseract()
+        # Placed in the "tesseract" subfolder, where configure_tesseract() will find it
         binaries.append((str(exe), "tesseract"))
     tessdata = base / "tessdata"
     if tessdata.is_dir():
@@ -99,12 +99,12 @@ def _include_tesseract_tree(base: Path):
                 datas.append((str(file), str(dest)))
 
 
-# 1) Árbol embebido en el repo: ./tesseract
+# 1) Tree embedded in the repo: ./tesseract
 local_tess = PROJ / "tesseract"
 if local_tess.exists():
     _include_tesseract_tree(local_tess)
 else:
-    # 2) Windows: rutas típicas o TESSERACT_PREFIX
+    # 2) Windows: usual paths or TESSERACT_PREFIX
     win_candidates = []
     env_prefix = os.environ.get("TESSERACT_PREFIX", "").strip()
     if env_prefix:
@@ -121,7 +121,7 @@ else:
         except Exception:
             pass
 
-# --- Hook de entorno en runtime (opcional) ---
+# --- Runtime environment hook (optional) ---
 runtime_hook = PROJ / "pyinstaller_hooks" / "runtime_env.py"
 runtime_hooks = [str(runtime_hook)] if runtime_hook.is_file() else []
 
@@ -132,19 +132,19 @@ a = Analysis(
     binaries=binaries,
     datas=datas,
     hiddenimports=hiddenimports,
-    hookspath=[],          # si tienes hooks propios, añade su ruta aquí
+    hookspath=[],          # add the path to your own hooks here, if any
     hooksconfig={},
     runtime_hooks=runtime_hooks,
-    excludes=["PyQt5"],    # usas PyQt6
+    excludes=["PyQt5"],    # the app uses PyQt6
     win_no_prefer_redirects=False,
     win_private_assemblies=False,
     cipher=block_cipher,
-    noarchive=False,       # one-dir (mantén False; True comprime .pyz dentro de dist)
+    noarchive=False,       # one-dir (keep False; True compresses the .pyz inside dist)
 )
 
 pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
 
-# --- Icono unificado: usar assets/DP_icon.ico ---
+# --- Single icon: use assets/DP_icon.ico ---
 icon_path = None
 icon_candidate = assets_dir / "DP_icon.ico"
 if icon_candidate.is_file():
@@ -161,8 +161,8 @@ exe = EXE(
     bootloader_ignore_signals=False,
     strip=False,
     upx=False,
-    console=False,          # app de GUI (sin consola)
-    icon=icon_path,         # icono del ejecutable (Explorer / barra de tareas al inicio)
+    console=False,          # GUI app (no console)
+    icon=icon_path,         # executable icon (Explorer / taskbar at launch)
 )
 
 # === COLLECT (one-dir) ===

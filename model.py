@@ -6,17 +6,16 @@ import torch.nn as nn
 import torch.nn.functional as F
 import torchvision
 from torchvision.models import efficientnet_b0, EfficientNet_B0_Weights
-from transformers import AutoModel, AutoTokenizer  # Soporta BERT/mBERT/XLM-R
+from transformers import AutoModel, AutoTokenizer  # Supports BERT/mBERT/XLM-R
 
 
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 class MultimodalFasterRCNN_EfficientB0(nn.Module):
-    """
-    Clasificador multimodal por REGIÓN (ROI): imagen recortada + texto OCR.
-    - Visión: EfficientNet-B0 (últimos bloques finos).
-    - Texto: AutoModel/AutoTokenizer (BERT multilingual cased).
-    - Fusión: concat visual(1280) + textual(H) -> MLP -> logits [B, C].
+    """Per-REGION (ROI) multimodal classifier: cropped image + OCR text.
+    - Vision: EfficientNet-B0 (last blocks fine-tuned).
+    - Text: AutoModel/AutoTokenizer (BERT multilingual cased).
+    - Fusion: concat visual(1280) + textual(H) -> MLP -> logits [B, C].
     """
     def __init__(
         self,
@@ -27,7 +26,7 @@ class MultimodalFasterRCNN_EfficientB0(nn.Module):
         text_max_len: int = 128
     ):
         super().__init__()
-        # (Opcional) detector para auditoría full-image (no se usa en training ROI)
+        # (Optional) detector for full-image audit (not used in ROI training)
         self.detector = None
         if init_detector:
             self.detector = torchvision.models.detection.fasterrcnn_resnet50_fpn(
@@ -35,53 +34,53 @@ class MultimodalFasterRCNN_EfficientB0(nn.Module):
             )
             self.detector.eval()
 
-        # ===== Rama visual: EfficientNet-B0 =====
+        # ===== Visual branch: EfficientNet-B0 =====
         backbone = efficientnet_b0(weights=EfficientNet_B0_Weights.IMAGENET1K_V1)
         self.vision_encoder = backbone.features  # [B, 1280, h', w']
         self.visual_out_dim = 1280
-        # Congela todos los parámetros...
+        # Freeze all parameters...
         for p in self.vision_encoder.parameters():
             p.requires_grad = False
-        # ...y libera los últimos 5 bloques (bloques finales de B0)
+        # ...and unfreeze the last 5 blocks (final B0 blocks)
         for idx in [-5, -4, -3, -2, -1]:
             if idx < -len(self.vision_encoder):
                 continue
             for p in self.vision_encoder[idx].parameters():
                 p.requires_grad = True
 
-        # ===== Rama textual: AutoModel (BERT/mBERT/XLM-R) =====
+        # ===== Text branch: AutoModel (BERT/mBERT/XLM-R) =====
         self.text_model_name = text_model_name
         self.text_encoder = AutoModel.from_pretrained(text_model_name)
         self.tokenizer = AutoTokenizer.from_pretrained(text_model_name, use_safetensors=False)
-        self.text_out_dim = self.text_encoder.config.hidden_size  # normalmente 768
+        self.text_out_dim = self.text_encoder.config.hidden_size  # usually 768
         self.max_len = int(text_max_len)
 
-        # Fine-tuning parcial: descongela pooler + últimas 6 capas del encoder
+        # Partial fine-tuning: unfreeze pooler + last 6 encoder layers
         for p in self.text_encoder.parameters():
             p.requires_grad = False
         num_layers = getattr(self.text_encoder.config, "num_hidden_layers", 12)
         unfreeze_from = max(0, num_layers - 6)
-        # Descongela pesos de pooler si existe
+        # Unfreeze pooler weights if present
         for name, p in self.text_encoder.named_parameters():
             if "pooler" in name:
                 p.requires_grad = True
-        # Descongela últimas capas del encoder
+        # Unfreeze the last encoder layers
         try:
             layers = self.text_encoder.encoder.layer
             for i in range(unfreeze_from, len(layers)):
                 for p in layers[i].parameters():
                     p.requires_grad = True
         except Exception:
-            # Fallback genérico si la estructura de layers es diferente
+            # Generic fallback if the layer structure differs
             for name, p in self.text_encoder.named_parameters():
                 if any(f"encoder.layer.{i}." in name for i in range(unfreeze_from, num_layers)):
                     p.requires_grad = True
 
-        # Dropouts para regularización
+        # Dropouts for regularisation
         self.text_dropout = nn.Dropout(p=text_dropout_p)
         self.visual_dropout = nn.Dropout(p=0.10)
 
-        # ===== Cabeza multimodal (MLP de fusión) =====
+        # ===== Multimodal head (fusion MLP) =====
         fusion_in = self.visual_out_dim + self.text_out_dim  # 1280 + 768
         self.mm_head = nn.Sequential(
             nn.Linear(fusion_in, 1024),
@@ -96,22 +95,22 @@ class MultimodalFasterRCNN_EfficientB0(nn.Module):
 
     @torch.no_grad()
     def forward(self, images):
-        # Forward solo usado si init_detector=True (detección en imagen completa)
+        # forward is only used if init_detector=True (full-image detection)
         if self.detector is None:
-            raise RuntimeError("Detector no inicializado. Use --init_detector si lo necesita.")
+            raise RuntimeError("Detector not initialised. Pass init_detector=True if you need it.")
         return self.detector(images)
 
     def _encode_crops(self, crops_tensor: torch.Tensor) -> torch.Tensor:
-        # Extrae características visuales y las promedia espacialmente
+        # Extract visual features and average them spatially
         feats = self.vision_encoder(crops_tensor)                 # [B, 1280, h', w']
         pooled = F.adaptive_avg_pool2d(feats, (1, 1)).flatten(1)  # [B, 1280]
         return self.visual_dropout(pooled)
 
     def _encode_texts(self, texts: list, device: torch.device) -> torch.Tensor:
-        # Tokeniza textos en batch y obtiene embedding del token [CLS] (posición 0)
+        # Tokenise texts in batch and take the [CLS] token embedding (position 0)
         enc = self.tokenizer(texts, padding=True, truncation=True,
                              max_length=self.max_len, return_tensors="pt").to(device)
-        # Usamos la hidden state del primer token (CLS) de la última capa
+        # Use the hidden state of the first token (CLS) of the last layer
         text_feats = self.text_encoder(**enc).last_hidden_state[:, 0, :]  # [B, H]
         return self.text_dropout(text_feats)
 
@@ -122,8 +121,8 @@ class MultimodalFasterRCNN_EfficientB0(nn.Module):
         crops = crops.to(device)
         visual  = self._encode_crops(crops)
         textual = self._encode_texts(texts, device)
-        # --- NUEVO: dar más peso al texto
-        gain = 1.0  # por defecto 1.0
+        # --- text weighting gain
+        gain = 1.0  # default 1.0
         textual = textual * float(gain)
         fused = torch.cat([visual, textual], dim=1)
         return self.mm_head(fused)

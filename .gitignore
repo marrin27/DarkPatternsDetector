@@ -1,5 +1,5 @@
 # =======================
-# Modelos y datos pesados
+# Models and heavy data
 # =======================
 *.pth
 *.pt
@@ -12,7 +12,7 @@
 *.pdf
 
 # =======================
-# Imágenes
+# Images
 # =======================
 *.jpg
 *.jpeg
@@ -22,7 +22,7 @@
 *.gif
 *.spec
 # =======================
-# Carpetas de datos
+# Data folders
 # =======================
 /data/
 datasets/
@@ -31,12 +31,13 @@ outputs/
 results/
 dist/
 build/
+.build/
 tmp/
 temp/
 tesseract/
 
 # =======================
-# Archivos del sistema
+# System files
 # =======================
 .DS_Store
 Thumbs.db

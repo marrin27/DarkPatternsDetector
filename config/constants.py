@@ -1,10 +1,9 @@
-"""
-constants.py
+"""constants.py
 --------------------------------
-Archivo centralizado de configuración y constantes globales
-para todo el proyecto de detección multimodal de dark patterns.
+Central file for configuration and global constants of the
+multimodal dark pattern detection project.
 
-Evita duplicación y hardcoding de valores en distintos módulos.
+Avoids duplication and hardcoded values across modules.
 """
 
 import os
@@ -13,23 +12,23 @@ from enum import Enum
 from PyQt6.QtGui import QColor
 
 # ============================================================
-# CONFIGURACIÓN DE ENTORNO
+# ENVIRONMENT SETUP
 # ============================================================
 os.environ["TRANSFORMERS_NO_TF"] = "1"
 os.environ["TRANSFORMERS_NO_FLAX"] = "1"
 os.environ["TOKENIZERS_PARALLELISM"] = "false"
 
-# Dispositivo
+# Device
 DEVICE: torch.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 # ============================================================
-# MÉTRICAS Y RENDIMIENTO (opcional)
+# METRICS AND PERFORMANCE (optional)
 # ============================================================
 PERF_LOG: bool = True
 PERF_DIR: str = "build/perf_logs"
 
 # ============================================================
-# DETECCIÓN Y CLASIFICACIÓN
+# DETECTION AND CLASSIFICATION
 # ============================================================
 CONFIDENCE_THRESHOLD: float = 0.0
 NMS_IOU: float = 0.25
@@ -43,50 +42,50 @@ LABELS = {
 }
 
 LABEL_DESCRIPTIONS = {
-    0:  "Ventanas emergentes que interrumpen y fuerzan acción inmediata.",
-    1:  "Texto diseñado para confundir y guiarte a una elección no deseada.",
-    2:  "Elementos visuales que distraen o bloquean la opción que buscas.",
-    3:  "Opción marcada por defecto para influir en tu decisión.",
-    4:  "Mensajes falsos de urgencia para presionarte a actuar rápido.",
-    5:  "Oferta engañosa que oculta condiciones o limita la información.",
-    6:  "Barreras para dificultar abandonar un proceso o página.",
-    7:  "Pruebas sociales inventadas o infladas para manipular confianza.",
-    8:  "Mensajes que generan culpa por rechazar la propuesta.",
-    9:  "Pasos forzados que no aportan valor para continuar.",
-    10: "Trabas para cancelar un servicio o suscripción.",
-    11: "Datos clave escondidos o poco visibles.",
-    12: "Costos adicionales ocultos hasta el último paso.",
-    13: "Publicidad disfrazada de contenido legítimo.",
-    14: "Bloqueos que impiden comparar productos o precios."
+    0:  "Pop-ups that interrupt you and force immediate action.",
+    1:  "Wording designed to confuse you into an unwanted choice.",
+    2:  "Visual elements that distract from or block the option you want.",
+    3:  "An option selected by default to influence your decision.",
+    4:  "Fake urgency messages that pressure you to act fast.",
+    5:  "A misleading offer that hides conditions or limits information.",
+    6:  "Barriers that make it hard to leave a process or page.",
+    7:  "Invented or inflated social proof used to manipulate trust.",
+    8:  "Messages that guilt you for declining.",
+    9:  "Forced steps that add no value, required to continue.",
+    10: "Obstacles to cancelling a service or subscription.",
+    11: "Key information hidden or barely visible.",
+    12: "Extra costs hidden until the last step.",
+    13: "Advertising disguised as legitimate content.",
+    14: "Designs that prevent comparing products or prices."
 }
 
 # ============================================================
-# ESTADOS Y MODOS
+# STATES AND MODES
 # ============================================================
 class DetectionStatus(Enum):
-    THINKING          = "🧠 Pensando..."
-    PAUSED            = "🛑 Pausado"
-    NO_REGIONS        = "🚫 No se encontraron regiones"
-    DETECTED          = "✅ Regiones encontradas"
-    REPORT_GENERATING = "📄 Generando informe..."
-    REPORT_READY      = "✅ Informe generado"
-    REPORT_CANCELLED  = "❌ Generación cancelada"
-    REPORT_ERROR      = "❌ Error en informe"
-    AUDIT_CAPTURED    = "✅ Captura realizada"
-    AUDIT_WAITING     = "⏳ Esperando captura"
-    REPORT_AVAILABLE  = "📄 Informe disponible"
-    LIMIT_REACHED     = "🚫 Límite alcanzado."
-    CLOSING           = "🔚 Cerrando..."
-    AUDIT_PENDING     = "🕒 Procesando..."
-    AUDIT_ERROR       = "❌ Error en captura"
-    DETECTION_ERROR   = "❌ Error en detección"
+    THINKING          = "🧠 Thinking..."
+    PAUSED            = "🛑 Paused"
+    NO_REGIONS        = "🚫 No regions found"
+    DETECTED          = "✅ Regions found"
+    REPORT_GENERATING = "📄 Generating report..."
+    REPORT_READY      = "✅ Report generated"
+    REPORT_CANCELLED  = "❌ Generation cancelled"
+    REPORT_ERROR      = "❌ Report error"
+    AUDIT_CAPTURED    = "✅ Screenshot taken"
+    AUDIT_WAITING     = "⏳ Waiting for capture"
+    REPORT_AVAILABLE  = "📄 Report available"
+    LIMIT_REACHED     = "🚫 Limit reached."
+    CLOSING           = "🔚 Closing..."
+    AUDIT_PENDING     = "🕒 Processing..."
+    AUDIT_ERROR       = "❌ Capture error"
+    DETECTION_ERROR   = "❌ Detection error"
 
 class DetectionMode(Enum):
-    LIVE  = "Modo Vigilancia"
-    AUDIT = "Modo Auditoría"
+    LIVE  = "Vigilance Mode"
+    AUDIT = "Audit Mode"
 
 # ============================================================
-# PARÁMETROS DE DETECCIÓN Y OCR
+# DETECTION AND OCR PARAMETERS
 # ============================================================
 MAX_DETECTIONS: int = 100
 DOWNSCALE_FOR_DETECT: float = 0.9
@@ -94,12 +93,12 @@ TESSERACT_TIMEOUT_PER_ROI: float = 10
 
 TESSERACT_LANGS: str = "eng+spa"
 TESSERACT_OEM: int = 3      # LSTM default
-TESSERACT_PSM: int = 6      # bloque de texto
+TESSERACT_PSM: int = 6      # block of text
 
 DEBUG_OCR_PRINTS: bool = True
 OCR_DPI: int = 400
 OCR_UPSCALE_MIN_DIM: int = 96
-# OCR full-frame y agrupacion de texto
+# Full-frame OCR and text grouping
 OCR_FULLFRAME_PSM: int = 6
 OCR_FULLFRAME_MIN_DIM: int = 900
 LINE_MAX_VCENTER_DELTA: float = 0.60
@@ -113,7 +112,7 @@ TEXT_LINE_MAX_HGAP: int = 24
 
 
 # ============================================================
-# NMS y Fusión
+# NMS and fusion
 # ============================================================
 ALLOW_NO_TEXT: bool = False
 OCR_MIN_WORD_CONF: float = 0.72
@@ -122,14 +121,14 @@ VISUAL_CUES_WEIGHT: float = 0.0
 MAX_TEXT_CHARS_PER_ROI: int = 512
 
 # ============================================================
-# PIPELINE PARALELO
+# PARALLEL PIPELINE
 # ============================================================
 QUEUE_SIZE: int = 2
 CAPTURE_WAIT: float = 0.001
 IMAGE_CROP_SIZE: int = 224
 
 # ============================================================
-# INTERFAZ
+# USER INTERFACE
 # ============================================================
 PRIMARY_COLOR      = QColor(34, 113, 179, 200)
 PRIMARY_COLOR_H    = QColor(34, 113, 179, 230)
@@ -167,7 +166,7 @@ def global_stylesheet() -> str:
     """
 
 # ============================================================
-# TIPOS
+# TYPES
 # ============================================================
 from typing import Tuple
 from PIL import Image
@@ -190,7 +189,7 @@ _ROW_LINE_H         = 5.2
 _LANDSCAPE_RATIO    = 1.35
 
 # ============================================================
-# LIMPIEZA / FILTRADO OCR
+# OCR CLEANUP / FILTERING
 # ============================================================
 OCR_RELAX_NUMERIC: bool = True
 OCR_NUMERIC_MIN_LEN: int = 1
@@ -217,18 +216,18 @@ COMMON_WORDS = {
 SIMPLE_LEXICON_CHECK: bool = False
 
 # ============================================================
-# PARÁMETROS VISUALES (borde, búsqueda local)
+# VISUAL PARAMETERS (border, local search)
 # ============================================================
-# Borde (Sobel en banda de contorno)
+# Border (Sobel on the contour band)
 VIS_BORDER_GRAD_PCTL: float = 75.0
 VIS_BORDER_GRAD_MIN:  float = 16.0
 
-# Pesos del score visual (se usan en vigilance_thread)
+# Visual score weights (used in vigilance_thread)
 W_BORDER: float = 0.50
 W_TIGHT:  float = 0.30
 W_HOMO:   float = 0.20
 
-# Búsqueda alrededor del texto OCR (algo más de contexto → 80/20 antigua)
+# Search area around the OCR text (slightly more context)
 VIS_SEARCH_PAD_FACTOR: float = 2.4
 
 # Edge-snap
@@ -237,13 +236,13 @@ EDGE_PCTL_LOW: float = 70.0
 EDGE_PCTL_HIGH: float = 87.0
 EDGE_MIN_RUN: int = 3
 
-# Límites de tamaño/forma de contenedores (más permisivos que conservador)
-CONTAINER_MAX_AREA_FRAC: float = 0.26      # fracción máx. del frame
-CONTAINER_MAX_AREA_X_TEXT: float = 20.0    # veces el área del texto OCR
+# Container size/shape limits (permissive rather than conservative)
+CONTAINER_MAX_AREA_FRAC: float = 0.26      # max. fraction of the frame
+CONTAINER_MAX_AREA_X_TEXT: float = 20.0    # times the OCR text area
 CONTAINER_MAX_ASPECT_RATIO: float = 14.0
 
 # ============================================================
-# MSER y checks de contenedor
+# MSER and container checks
 # ============================================================
 MSER_MIN_AREA: int = 60
 MSER_MAX_AREA: int = 200_000
@@ -254,7 +253,7 @@ VIS_RECT_MIN_TEXT_COVER: float = 0.90
 VIS_RECT_MAX_INNER_STD:  float = 22.0
 VIS_CONSENSUS_IOU: float = 0.70
 
-# Flags y umbrales de apoyo visual
+# Visual support flags and thresholds
 VISUAL_ENABLED: bool = True
 VIS_USE_EDGE: bool = True
 VIS_USE_MSER: bool = True
@@ -262,16 +261,16 @@ VIS_SUPPORT_MIN: float = 0.35
 VIS_SUPPORT_STRONG: float = 0.70
 
 # ============================================================
-# FUSIÓN / GUARD-RAILS (perfil 80/20 hacia la solución ANTIGUA)
+# FUSION / GUARD-RAILS
 # ============================================================
-# En tu versión "antigua" no se impone este umbral al registrar candidatos;
-# lo dejamos por compatibilidad si más adelante decides activarlo.
+# This threshold is not enforced when registering candidates;
+# kept for compatibility in case it gets enabled later.
 VIS_MIN_SCORE: float = 0.32
 
-# En la "antigua" no había umbral de fusión; lo fijamos a 0.0 (=desactivado).
+# No fusion threshold: set to 0.0 (=disabled).
 FUSION_MIN_VSCORE: float = 0.0
 
-# Peso del visual en la probabilidad final (algo más alto → más "antigua")
+# Weight of the visual branch in the final probability
 VISUAL_SUPPORT_WEIGHT: float = 0.22
 
 FUSE_STRATEGY: str = "gate"
@@ -280,12 +279,12 @@ BASE_SCORE_THR: float = 0.55
 CLASS_SCORE_THR: dict[str, float] = {}
 CLASS_SCORE_THR_BY_ID: dict[int, float] = {}
 
-# Compatibilidad con la versión “nueva” (union capada); aquí no afectan.
+# Kept for compatibility with the capped-union variant; no effect here.
 MAX_ENLARGE_FACTOR: float = 1.90
 UNION_MAX_FACTOR: float = 1.90
 
 # ============================================================
-# ESTABILIDAD TEMPORAL Y OVERLAY
+# TEMPORAL STABILITY AND OVERLAY
 # ============================================================
 STABILITY_MIN_HITS: int = 2
 STABILITY_IOU: float = 0.50
