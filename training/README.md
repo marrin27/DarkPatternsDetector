@@ -56,7 +56,7 @@ Install the project requirements (`pip install -r requirements.txt`) and run fro
 
 ```powershell
 # Classifier: saved to runs\multimodal_frcnn_efficientb0_full.pth
-python training/train_classifier.py --sampler balance --amp
+python training/train_classifier.py --amp
 
 # Region detector: saved to detector.pth, where the app looks for it
 python training/train_detector.py

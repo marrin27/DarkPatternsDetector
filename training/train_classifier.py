@@ -375,7 +375,7 @@ def main():
     p.add_argument("--aug_strength", type=float, default=0.50)
     p.add_argument("--post_erase_p", type=float, default=0.00)
     # Text / OCR
-    p.add_argument("--text_context", type=float, default=0.25, help="Context around the bbox (0-1)")
+    p.add_argument("--text_context", type=float, default=0.1, help="Context around the bbox (0-1)")
     p.add_argument("--text_dropout", type=float, default=0.05, help="Probability of dropping the text (simulates OCR failure)")
     p.add_argument("--text_case", type=str, default="preserve", choices=["auto", "preserve", "lower"], help="Casing of the input OCR text")
     p.add_argument("--max_text_len", type=int, default=128)
@@ -384,7 +384,7 @@ def main():
     # Training
     p.add_argument("--epochs", type=int, default=30)
     p.add_argument("--batch_size", type=int, default=16)
-    p.add_argument("--lr", type=float, default=1e-4)
+    p.add_argument("--lr", type=float, default=5e-5)
     p.add_argument("--weight_decay", type=float, default=1e-4)
     p.add_argument("--sampler", type=str, default="none", choices=["none", "balance"])
     p.add_argument("--workers", type=int, default=2)
